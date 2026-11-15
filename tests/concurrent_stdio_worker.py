@@ -15,7 +15,7 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-import server
+import memory_service as server
 import server_utils as utils
 
 
@@ -30,6 +30,7 @@ class DeterministicEmbedder:
 
 
 def configure_runtime() -> Path:
+    utils.STORAGE_BACKEND = server.STORAGE_BACKEND = "sqlite"
     root = Path(os.environ["MEMORY_RAG_TEST_ROOT"]).resolve()
     data_dir = root / "data"
     model_dir = root / "model"
@@ -160,7 +161,8 @@ def main() -> None:
         hold_database_lock()
         return
     configure_runtime()
-    server.main()
+    from stdio_service_fixture import build_server
+    build_server(server).run("stdio")
 
 
 if __name__ == "__main__":

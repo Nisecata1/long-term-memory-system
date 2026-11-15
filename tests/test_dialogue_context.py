@@ -1,24 +1,20 @@
 from __future__ import annotations
 
-import asyncio
 import copy
 import json
-import os
 import sqlite3
-import sys
 import tempfile
 import unittest
 from contextlib import ExitStack, closing
-from datetime import timedelta
 from pathlib import Path
 from unittest.mock import patch
 
 import numpy as np
 import yaml
-from mcp import ClientSession, StdioServerParameters
-from mcp.client.stdio import stdio_client
+from pydantic import ValidationError
 
-import server
+import memory_service as server
+from api_http import request_model
 import server_utils as utils
 
 
@@ -45,6 +41,12 @@ def returned_ids(view: dict) -> list[str]:
 
 class DialogueContextTests(unittest.TestCase):
     def setUp(self) -> None:
+        self._sqlite_backend_patch=patch.object(utils, "STORAGE_BACKEND", "sqlite")
+        self._sqlite_backend_patch.start()
+        self.addCleanup(self._sqlite_backend_patch.stop)
+        self._sqlite_service_patch=patch.object(server, "STORAGE_BACKEND", "sqlite")
+        self._sqlite_service_patch.start()
+        self.addCleanup(self._sqlite_service_patch.stop)
         self.stack = ExitStack()
         self.addCleanup(self.stack.close)
         self.stack.enter_context(patch.object(utils, "RETURN_MESSAGE_NUM", 10))
@@ -226,6 +228,12 @@ class DialogueContextTests(unittest.TestCase):
 
 class DialogueDetailIntegrationTests(unittest.TestCase):
     def setUp(self) -> None:
+        self._sqlite_backend_patch=patch.object(utils, "STORAGE_BACKEND", "sqlite")
+        self._sqlite_backend_patch.start()
+        self.addCleanup(self._sqlite_backend_patch.stop)
+        self._sqlite_service_patch=patch.object(server, "STORAGE_BACKEND", "sqlite")
+        self._sqlite_service_patch.start()
+        self.addCleanup(self._sqlite_service_patch.stop)
         self.stack = ExitStack()
         self.addCleanup(self.stack.close)
         root = Path(self.stack.enter_context(tempfile.TemporaryDirectory()))
@@ -274,57 +282,39 @@ class DialogueDetailIntegrationTests(unittest.TestCase):
             with self.subTest(anchors=anchors), self.assertRaisesRegex(ValueError, "matched_message_ids"):
                 server.get_detail_records_by_ids(["eventMemId-a"], anchors)
 
-    def test_stdio_details_full_read_and_write_rejection(self) -> None:
-        async def check_protocol() -> None:
-            params = StdioServerParameters(
-                command=sys.executable,
-                args=[str(Path(__file__).with_name("concurrent_stdio_worker.py"))],
-                cwd=str(Path(server.__file__).parent),
-                env={**os.environ, "MEMORY_RAG_TEST_ROOT": str(utils.SQLITE_PATH.parent), "MEMORY_RAG_WORKER_MODE": "stdio"},
-            )
-            with open(os.devnull, "w", encoding="utf-8") as errors:
-                async with stdio_client(params, errlog=errors) as streams, ClientSession(*streams) as session:
-                    await session.initialize()
-
-                    async def read(arguments):
-                        response = await session.call_tool("get_details_by_ids", arguments, read_timeout_seconds=timedelta(seconds=10))
-                        self.assertFalse(response.isError)
-                        return json.loads(next(block.text for block in response.content if block.type == "text"))
-
-                    context = await read({"ids": ["eventMemId-a"], "matched_message_ids": {"eventMemId-a": ["msg-20"]}})
-                    view = context["records"][0]["raw_dialogue"]
-                    self.assertEqual(returned_ids(view), [f"msg-{i}" for i in range(10, 31)])
-                    windows = await read({"ids": ["eventMemId-a"], "matched_message_ids": {"eventMemId-a": ["msg-10", "msg-40", "msg-69"]}})
-                    self.assertEqual(windows["records"][0]["raw_dialogue"]["context"]["returned_messages"], 63)
-                    many = await read({"ids": ["eventMemId-a"], "matched_message_ids": {"eventMemId-a": [f"msg-{i}" for i in range(70)]}})
-                    self.assertEqual(len(many["records"][0]["raw_dialogue"]["context"]["anchor_message_ids"]), 70)
-                    self.assertEqual(many["records"][0]["raw_dialogue"]["context"]["returned_messages"], 80)
-                    rejected = await session.call_tool("update", {"id": "eventMemId-a", "changes": {"raw_dialogue": view}}, read_timeout_seconds=timedelta(seconds=10))
-                    self.assertTrue(rejected.isError)
-                    self.assertIn("read-only context view", str(rejected.content))
-                    full = await read({"ids": ["eventMemId-a"], "full_dialogue": True})
-                    self.assertEqual(full["records"][0]["raw_dialogue"], self.raw)
-        asyncio.run(asyncio.wait_for(check_protocol(), timeout=30))
+    def test_details_full_read_and_write_rejection(self) -> None:
+        context = server.get_details_by_ids(["eventMemId-a"], {"eventMemId-a": ["msg-20"]})
+        view = context["records"][0]["raw_dialogue"]
+        self.assertEqual(returned_ids(view), [f"msg-{i}" for i in range(10, 31)])
+        windows = server.get_details_by_ids(["eventMemId-a"], {"eventMemId-a": ["msg-10", "msg-40", "msg-69"]})
+        self.assertEqual(windows["records"][0]["raw_dialogue"]["context"]["returned_messages"], 63)
+        many = server.get_details_by_ids(["eventMemId-a"], {"eventMemId-a": [f"msg-{i}" for i in range(70)]})
+        self.assertEqual(len(many["records"][0]["raw_dialogue"]["context"]["anchor_message_ids"]), 70)
+        self.assertEqual(many["records"][0]["raw_dialogue"]["context"]["returned_messages"], 80)
+        with self.assertRaisesRegex(ValueError, "read-only context view"):
+            server.update("eventMemId-a", {"raw_dialogue": view})
+        full = server.get_details_by_ids(["eventMemId-a"], full_dialogue=True)
+        self.assertEqual(full["records"][0]["raw_dialogue"], self.raw)
 
     def test_mcp_schema_has_optional_anchor_map_and_full_switch(self) -> None:
-        tools = asyncio.run(server.server.list_tools())
-        schema = next(tool.inputSchema for tool in tools if tool.name == "get_details_by_ids")
+        tools = json.loads((Path(server.__file__).parent / "mcp/tools.json").read_text(encoding="utf-8"))
+        detail_tool = next(tool for tool in tools if tool["name"] == "get_details_by_ids")
+        schema = detail_tool["inputSchema"]
         self.assertEqual(schema["required"], ["ids"])
         self.assertIn("matched_message_ids", schema["properties"])
         self.assertFalse(schema["properties"]["full_dialogue"]["default"])
-        search_tool = next(tool for tool in tools if tool.name == "search")
-        search_schema = search_tool.inputSchema
+        search_tool = next(tool for tool in tools if tool["name"] == "search")
+        search_schema = search_tool["inputSchema"]
         self.assertEqual(search_schema["required"], ["query"])
         self.assertIsNone(search_schema["properties"]["message_top_k"]["default"])
-        self.assertIn("message_top_k", search_tool.description)
-        detail_tool = next(tool for tool in tools if tool.name == "get_details_by_ids")
-        self.assertNotIn("最多40条", detail_tool.description)
-        self.assertIn("默认最多21条", detail_tool.description)
-        self.assertIn("不使用上一次 search", detail_tool.description)
-        self.assertIn("context.mode=tail_preview", detail_tool.description)
+        self.assertIn("message_top_k", search_tool["description"])
+        self.assertNotIn("最多40条", detail_tool["description"])
+        self.assertIn("默认最多21条", detail_tool["description"])
+        self.assertIn("不使用上一次 search", detail_tool["description"])
+        self.assertIn("context.mode=tail_preview", detail_tool["description"])
         self.assertIn("主记忆", schema["properties"]["ids"]["description"])
         self.assertIn("末尾预览", schema["properties"]["matched_message_ids"]["description"])
-        self.assertIn("不会自动沿用", search_tool.description)
+        self.assertIn("不会自动沿用", search_tool["description"])
 
     def test_search_envelope_config_override_and_rebuild_states(self) -> None:
         with patch.object(utils, "MESSAGE_TOP_K", 5):
@@ -342,7 +332,7 @@ class DialogueDetailIntegrationTests(unittest.TestCase):
                             self.assertFalse(result["search_available"])
                             self.assertEqual(result["rebuild_state"], state)
 
-    def test_stdio_search_scores_limits_and_strict_validation(self) -> None:
+    def test_search_scores_limits_and_strict_validation(self) -> None:
         root = utils.SQLITE_PATH.parent
         model = root / "model"
         model.mkdir()
@@ -357,6 +347,12 @@ class DialogueDetailIntegrationTests(unittest.TestCase):
         with closing(utils.get_sqlite_connection()) as connection:
             utils.upsert_store_entries(entries, connection=connection)
             connection.commit()
+
+        class UnitEmbedder:
+            def encode(self, texts: list[str], **_: object) -> np.ndarray:
+                return np.full((len(texts), 8), 1 / np.sqrt(8), dtype="float32")
+
+        unit_embedder = UnitEmbedder()
         with ExitStack() as stack:
             for name, path in {
                 "META_PATH": root / "data" / "meta.json",
@@ -364,34 +360,25 @@ class DialogueDetailIntegrationTests(unittest.TestCase):
                 "EMBEDDINGS_PATH": root / "data" / "memory_embeddings.npy",
             }.items():
                 stack.enter_context(patch.object(utils, name, path))
+                if hasattr(server, name):
+                    stack.enter_context(patch.object(server, name, path))
+            stack.enter_context(patch.object(server, "resolve_embed_model_path", return_value=str(model)))
+            stack.enter_context(patch.object(server, "get_embedder", return_value=unit_embedder))
             vectors = np.full((len(entries), 8), 1 / np.sqrt(8), dtype="float32")
             utils.rebuild_index_from_embeddings([entry["id"] for entry in entries], vectors, str(model), utils.build_embedding_model_fingerprint(str(model)))
-
-        async def check_protocol() -> None:
-            params = StdioServerParameters(
-                command=sys.executable,
-                args=[str(Path(__file__).with_name("concurrent_stdio_worker.py"))],
-                cwd=str(Path(server.__file__).parent),
-                env={**os.environ, "MEMORY_RAG_TEST_ROOT": str(root), "MEMORY_RAG_WORKER_MODE": "stdio"},
-            )
-            with open(os.devnull, "w", encoding="utf-8") as errors:
-                async with stdio_client(params, errlog=errors) as streams, ClientSession(*streams) as session:
-                    await session.initialize()
-                    for extra, expected in (({}, 3), ({"message_top_k": None}, 3), ({"message_top_k": 1}, 1), ({"message_top_k": 5}, 5)):
-                        response = await session.call_tool("search", {"query": "query", "top_k": 3, **extra}, read_timeout_seconds=timedelta(seconds=10))
-                        self.assertFalse(response.isError, str(response.content))
-                        result = json.loads(next(block.text for block in response.content if block.type == "text"))
-                        self.assertEqual(result["message_top_k"], expected)
-                        chats = [entry for entry in result["results"] if entry["memory_kind"] == "chat_event"]
-                        self.assertEqual(len(chats), 2)
-                        for entry in chats:
-                            self.assertEqual(entry["matched_message_ids"], [f"msg-{i * 11}" for i in range(expected)])
-                            self.assertEqual(entry["matched_message_ids"], [item["message_id"] for item in entry["matched_messages"]])
-                            self.assertTrue(all(type(item["score"]) is float for item in entry["matched_messages"]))
-                    for invalid in (True, False, "3", 3.0, 0, -1):
-                        response = await session.call_tool("search", {"query": "query", "message_top_k": invalid}, read_timeout_seconds=timedelta(seconds=10))
-                        self.assertTrue(response.isError, f"accepted invalid message_top_k: {invalid!r}")
-        asyncio.run(asyncio.wait_for(check_protocol(), timeout=45))
+            for extra, expected in (({}, 3), ({"message_top_k": None}, 3), ({"message_top_k": 1}, 1), ({"message_top_k": 5}, 5)):
+                result = server.search(query="query", top_k=3, **extra)
+                self.assertEqual(result["message_top_k"], expected)
+                chats = [entry for entry in result["results"] if entry["memory_kind"] == "chat_event"]
+                self.assertEqual(len(chats), 2)
+                for entry in chats:
+                    self.assertEqual(entry["matched_message_ids"], [f"msg-{i * 11}" for i in range(expected)])
+                    self.assertEqual(entry["matched_message_ids"], [item["message_id"] for item in entry["matched_messages"]])
+                    self.assertTrue(all(type(item["score"]) is float for item in entry["matched_messages"]))
+            search_request = request_model(server.search)
+            for invalid in (True, False, "3", 3.0, 0, -1):
+                with self.subTest(invalid=invalid), self.assertRaises(ValidationError, msg=f"accepted invalid message_top_k: {invalid!r}"):
+                    search_request.model_validate({"query": "query", "message_top_k": invalid})
 
     def test_search_passes_ranked_message_anchors_without_changing_parent_rank(self) -> None:
         parents = [*self.entries[:2], {**self.entries[0], "id": "eventMemId-no-messages"}, self.entries[2]]
