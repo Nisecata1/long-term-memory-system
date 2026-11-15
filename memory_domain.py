@@ -90,63 +90,43 @@ def select_matched_messages(
     return selected
 
 
-def build_dialogue_context(
-    dialogue: Any,
-    matched_message_ids: list[str] | None = None,
-    *,
-    return_message_num: int = 10,
-) -> dict[str, Any]:
-    """Build an output-only view; never change the stored dialogue or messages."""
-    if not isinstance(dialogue, dict) or not isinstance(dialogue.get("messages"), list):
-        raise ValueError("raw_dialogue is not structured; request full_dialogue=true to read it.")
-    messages = dialogue["messages"]
-    positions = {message["message_id"]: index for index, message in enumerate(messages)}
+def plan_dialogue_context(total, positions, matched_message_ids=None, *, return_message_num=10):
+    """Select positions using metadata alone; storage adapters fetch those ranges."""
     requested = list(dict.fromkeys(matched_message_ids or []))
-    unresolved = [message_id for message_id in requested if message_id not in positions]
-    anchors = [message_id for message_id in requested if message_id in positions]
-    selected = {positions[message_id] for message_id in anchors}
+    unresolved = [i for i in requested if i not in positions]
+    anchors = [i for i in requested if i in positions]
+    selected = set()
     if anchors:
-        mode = "matched_context"
-        reason = "matched_messages"
-        for message_id in anchors:
-            center = positions[message_id]
-            selected.update(range(max(0, center - return_message_num), min(len(messages), center + return_message_num + 1)))
+        mode, reason = "matched_context", "matched_messages"
+        for i in anchors:
+            selected.update(range(max(0,positions[i]-return_message_num),min(total,positions[i]+return_message_num+1)))
     else:
         mode = "tail_preview"
         reason = "anchors_not_found" if requested else "no_anchors"
-        count = 2 * return_message_num + 1
-        selected = set(range(max(0, len(messages) - count), len(messages)))
+        selected.update(range(max(0,total-(2*return_message_num+1)),total))
+    return selected, {"mode":mode,"reason":reason,"total_messages":total,
+        "returned_messages":len(selected),"truncated":len(selected)<total,
+        "anchor_message_ids":anchors,"unresolved_message_ids":unresolved,"omitted_anchor_count":0}
 
-    output: list[dict[str, Any]] = []
 
-    def append_omission(count: int) -> None:
-        if count:
-            output.append({
-                "type": "omission",
-                "omitted_count": count,
-                "content": f"[... 省略 {count} 条消息 ...]",
-            })
+def assemble_dialogue_context(header, messages_by_position, context):
+    output=[]; previous=-1
+    def omit(n):
+        if n: output.append({"type":"omission","omitted_count":n,"content":f"[... 省略 {n} 条消息 ...]"})
+    for position in sorted(messages_by_position):
+        omit(position-previous-1); output.append(dict(messages_by_position[position])); previous=position
+    omit(context["total_messages"]-previous-1)
+    return {**header,"messages":output,"context":context}
 
-    previous = -1
-    for index in sorted(selected):
-        append_omission(index - previous - 1)
-        output.append(dict(messages[index]))
-        previous = index
-    append_omission(len(messages) - previous - 1)
-    return {
-        **dialogue,
-        "messages": output,
-        "context": {
-            "mode": mode,
-            "reason": reason,
-            "total_messages": len(messages),
-            "returned_messages": len(selected),
-            "truncated": len(selected) < len(messages),
-            "anchor_message_ids": anchors,
-            "unresolved_message_ids": unresolved,
-            "omitted_anchor_count": 0,
-        },
-    }
+
+def build_dialogue_context(dialogue: Any, matched_message_ids=None, *, return_message_num=10):
+    if not isinstance(dialogue,dict) or not isinstance(dialogue.get("messages"),list):
+        raise ValueError("raw_dialogue is not structured; request full_dialogue=true to read it.")
+    messages=dialogue["messages"]
+    selected, context=plan_dialogue_context(len(messages),{m["message_id"]:i for i,m in enumerate(messages)},
+        matched_message_ids, return_message_num=return_message_num)
+    return assemble_dialogue_context({k:v for k,v in dialogue.items() if k!="messages"},
+        {i:messages[i] for i in selected},context)
 
 
 def normalize_raw_dialogue(

@@ -1,67 +1,55 @@
-# memory-rag-mcp 的运行配置。
-# 所有相对路径都以 AI-memory/memory-rag-mcp/ 为基准解析。
-# 这份文件由服务进程在启动时读取一次。
-# 当前运行中的 memory-rag-mcp 不会自动监听或热更新这里的配置。
-# 修改任意配置后，都需要重启 MCP 进程，新的配置才会生效。
-
-# MCP 服务自身的识别信息。
 server:
-  name: memory-rag-mcp # MCP 服务名，供服务端和客户端识别。
-
-# 项目运行时使用的目录和文件路径。
+  name: memory-rag-mcp
 paths:
-  ai_memory_dir: .. # 代码所在的根目录
-  data_dir: ../memory-rag-mcp-data # 本项目的数据目录。
-  timeline_path: ../memory-rag-mcp-data/RAG记忆库时间线.md # 时间线 Markdown 文件路径。
-  embeddings_path: ../memory-rag-mcp-data/memory_embeddings.npy # 本地 embedding 缓存矩阵文件路径。
-  index_path: ../memory-rag-mcp-data/memory.faiss # FAISS 向量索引文件路径。
-  meta_path: ../memory-rag-mcp-data/meta_NpyRow-to-id.json # 向量索引元数据文件路径。
-
-# 主数据存储后端配置。
+  ai_memory_dir: ..
+  data_dir: ..\memory-rag-mcp-data
+  timeline_path: ..\memory-rag-mcp-data\RAG记忆库时间线.md
+  embeddings_path: ..\memory-rag-mcp-data\memory_embeddings.npy
+  index_path: ..\memory-rag-mcp-data\memory.faiss
+  meta_path: ..\memory-rag-mcp-data\meta_NpyRow-to-id.json
 storage:
-  backend: sqlite # 当前主数据存储后端；默认使用 SQLite。
-  sqlite_path: ../memory-rag-mcp-data/memory.db # SQLite 主数据文件路径。
-
-# embedding 模型与推理设备配置。
+  backend: mongodb
+  sqlite_path: ..\memory-rag-mcp-data\memory.db
+  mongodb:
+    uri: mongodb://127.0.0.1:27028/?replicaSet=memory-rag-main&directConnection=true
+    database: memory_rag
+    local:
+      auto_start: true
+      executable: C:/develop/MongoDB/server/bin/mongod.exe
+      db_path: C:\Users\ndir\.memory-rag-mcp\mongodb\db
+      log_path: C:\Users\ndir\.memory-rag-mcp\mongodb\mongod.log
+      replica_set: memory-rag-main
 embedding:
-  model_path: ../models/bge-m3 # 本地 embedding 模型目录。
-  device: cpu # embedding 推理设备，例如 cpu 或 cuda。
-
-# 记忆类型相关配置。
+  model_path: ..\models\bge-m3
+  device: cuda
 memory:
-  kind_values: # 允许的记忆类型枚举值。
-    - project_record
-    - chat_event
-    - fact
-    - project_registry
-    - field_record
-
-# 摘要与标签生成相关配置。
+  kind_values:
+  - project_record
+  - chat_event
+  - fact
+  - project_registry
+  - field_record
 summary:
-  tag_fallback_limit: 6 # 服务端兜底标签的最大数量。
-  short_summary_max_length: 120 # 自动生成简短摘要时的最大字符数。
-
-# 搜索接口的基础限制。
+  tag_fallback_limit: 6
+  short_summary_max_length: 120
 search:
-  max_top_k: 20 # 搜索接口允许返回的最大条数。
-  min_similarity: null # 实体级最低相似度阈值；null 表示关闭过滤。
-  message_score_gap: 0.2 # 同一聊天记录内，相对最高分消息的最大分差，包含边界。
-  message_top_k: 3 # 每条聊天记忆的代表消息上限；search 可单次覆盖，锚点位置距离须大于 returnMessageNum。
-
-# 检索文本拼接规则。
+  max_top_k: 20
+  min_similarity: null
+  message_score_gap: 0.2
+  message_top_k: 3
 retrieval:
-  chat_event_chunk_max_tokens: 1024 # 对话消息切片的配置上限；实际生效值为 min{当前 embedding 模型上限，该配置项}。最好不要太高，会稀释
-  chat_event_chunk_overlap_tokens: 128 # 相邻消息切片的重叠 token 数；必须小于最终有效切片长度。
-  field_candidates: # 默认参与检索文本拼接的字段顺序。
-    - title
-    - short_summary
-    - problem_background
-    - analysis
-    - action_steps
-    - validation_result
-    - tags
-    - reference_doc_path
-  field_labels: # 检索文本拼接时使用的人类可读标签名。
+  chat_event_chunk_max_tokens: 1024
+  chat_event_chunk_overlap_tokens: 128
+  field_candidates:
+  - title
+  - short_summary
+  - problem_background
+  - analysis
+  - action_steps
+  - validation_result
+  - tags
+  - reference_doc_path
+  field_labels:
     title: 标题
     short_summary: 简短摘要
     overview_summary: 项目概述
@@ -72,18 +60,29 @@ retrieval:
     detailed_summary: 详细总结
     tags: 标签
     reference_doc_path: 参考文档
-
-# 对外结果字段裁剪规则。
 results:
-  returnMessageNum: 10 # 命中消息前后各扩展的消息条数，不是一问一答的轮数。
-  search_fields: # search 默认返回的轻量字段。
-    - id
-    - memory_kind
-    - updated_at
-    - created_at
-    - title
-    - short_summary
-    - overview_summary
-    - project_id
-    - tags
-    - reference_doc_path
+  returnMessageNum: 10
+  search_fields:
+  - id
+  - memory_kind
+  - updated_at
+  - created_at
+  - title
+  - short_summary
+  - overview_summary
+  - project_id
+  - tags
+  - reference_doc_path
+application:
+  host: 127.0.0.1
+  port: 18761
+  runtime_dir: C:\Users\ndir\.memory-rag-mcp\application
+  visible_console: true
+  startup_timeout_seconds: 180
+  preload_model: true
+migration:
+  artifacts_dir: ..\archives\memory-rag-mcp
+security:
+  managed_writes_only: true
+  mongodb_auth: true
+  credentials_file: C:\Users\ndir\.memory-rag-mcp\private\accounts.dpapi

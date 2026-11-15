@@ -1,48 +1,80 @@
-# 固定功能的数据读取与 Agent 自由查询
+# 存储、消息读取与 Agent 自由查询
 
-核心服务的固定功能通过 Python 内部函数读取数据。归档 Agent 可以直接用只读 SQL 探索数据库；这两种读取方式不必共用一组 MCP 查询工具。
+长期记忆主程序是 `application.py`；`mcp/server.py` 是供 Agent 连接它的 stdio MCP 适配器。未来独立 GUI 也应连接主程序端口，而非导入业务函数运行另一套后端。`memory_service.py` 的业务函数通过 `server_utils.get_memory_store()` 获取配置选择的存储。数据库语句集中在存储实现里，归档 Agent 的临时只读探索可以直接使用原生查询，不必为每种查法添加业务函数或 MCP 工具。
 
-## 核心服务的三个模块
+## 模块与职责
 
-- `memory_domain.py`：纯规则，包括消息规范化、消息编号、代表消息选择、上下文窗口与摘要规则。配置通过参数传入，不读取数据库或运行配置。
-- `memory_store.py`：存储接口和 SQLite 实现，管理表结构、SQL、行映射、JSON 编解码及事务。数据库路径在创建实例时注入，不在导入模块时捕获。
-- `memory_access.py`：详情与搜索的读取函数。它只接受返回业务字典的读取函数，能够用内存替身运行，不接收 SQL、连接或游标。
-
-`server_utils.py` 继续保留兼容入口与写入、索引协调，使用当前配置创建存储实例。维护脚本和评测程序仍可通过旧入口配置临时数据库。新模块不反向导入 `server_utils.py`。
-
-## 哪些地方需要完整聊天
-
-| 功能 | 读取内容 |
+| 文件 | 职责 |
 | --- | --- |
-| `search` | 轻量主记忆字段及命中检索切片；不加载整段聊天原文，已取得的主记忆不重复读取 |
-| 生成 `RAG记忆库时间线.md` | Markdown 文本中实际使用的标题、摘要、标签和时间等字段 |
-| 获取可索引记录 ID | 检索文本需要的字段，沿用现有空文本过滤和稳定顺序 |
-| `get_details_by_ids` | 按类型批量读取详情；同次请求每个会话只解码一次，随后选择上下文或返回原文 |
-| 保存、更新和重建消息切片 | 根据实际写入或重建需要读取完整原文 |
+| `app_runtime.py` | 本机 MongoDB 启动、主程序单实例启动、状态和进程生命周期 |
+| `application.py` | PowerShell 常驻主程序、HTTP MCP 接口、模型初始化和请求协调 |
+| `mcp/server.py` | stdio MCP 与主程序 HTTP MCP 的连接，不自行加载数据库和模型 |
+| `memory_service.py` | 原有八个公开工具及其业务函数 |
+| `memory_domain.py` | 消息规范化、编号、代表消息和上下文等纯规则 |
+| `memory_access.py` | 搜索和详情的读取协调，接受普通业务字典 |
+| `mongo_store.py` | MongoDB 文档、索引、消息范围查询及事务 |
+| `memory_store.py` | SQLite 表结构、SQL、迁移及事务；用于旧版本与回退 |
+| `record_codec.py` | 两种存储共同使用的逻辑记录编解码 |
+| `migration.py` | 不改变检索文本和向量的迁移、核验、续跑及 SQLite 导出 |
 
-若旧配置明确把 `raw_dialogue` 放进 `results.search_fields`，搜索会保留完整原文返回，使用完整读取；默认配置不含该字段，使用轻量读取。这个兼容分支避免把原来合法的配置静默变成空正文。
+## MongoDB 如何保存消息
 
-详情默认返回只读上下文。只有 `full_dialogue=true` 才用于读取完整原文；上下文中的省略标记与 `context` 不能回写成完整聊天。
+`chat_events._id` 保留库内会话记录编号，保存标题、摘要、标签、来源、消息数及 `dialogue_header`。`dialogue_header` 是原始 `raw_dialogue` 除 `messages` 外的字段。每条原始消息保存在 `chat_messages`，有 `chat_event_id`、`seq`、原 `message_id`、`role`、`content`，以及原有可选时间戳/元数据。消息文档 `_id` 由库内会话编号与原消息编号稳定计算。
 
-这次整理没有新增 MCP 工具，没有修改主库 schema、消息切片规则或向量签名。完整聊天继续以 JSON 文本存储。存储实现以后可以按实际需要使用 SQLite JSON 函数，归档 Agent 的只读 SQL 也可以查询嵌套字段。
+`seq` 从 0 开始，只表示消息在该记录中的顺序。不按 QA 分组，不以时间戳替代消息顺序，不改原消息编号。消息表关联的是库内记录编号；历史多份记录可以有相同来源 `session_id`，不强行合并。
 
-## 写入顺序
+两个唯一联合索引分别是 `(chat_event_id, message_id)` 与 `(chat_event_id, seq)`。查询某消息先定位 `seq`，再读取前后范围；完整读取按 `seq` 排序并还原原始正文对象。
 
-主记录与相关 `field_records` 在同一数据库事务中提交；提交后才生成 Markdown 汇总并刷新向量文件。现有跨进程锁继续覆盖整个写入协调过程。数据库事务不承诺同时覆盖外部 FAISS 文件，原有重建与恢复机制继续负责它们。
+公开记忆另有 `project_registry`、`project_records`、`facts`，检索切片在 `field_records`，轻量目录在 `memory_registry`。MongoDB 原生保存标签数组、消息元数据和切片值，不把全部消息重新塞入一个大字符串。
 
-## 归档 Agent
+## 各功能实际读取什么
 
-Agent 查看本地会话改动、自己查库并比较候选，确认来源后通过已有 `save_chatEvent` 或 `update` 写入。数据库结构说明、归档提示词和跨日期工作记录约定在相邻 `chat-archive-agent` 目录中维护；不为这些自由查询增加专用 MCP 接口。
+| 功能 | 读取范围 |
+| --- | --- |
+| 默认 `search` | 命中检索切片和主记录的轻量字段，不加载全部消息 |
+| Markdown 时间线 | 标题、摘要、时间和标签等汇总字段，不加载消息 |
+| 默认详情 | 主记录、消息锚点序号及选中范围内的消息 |
+| `full_dialogue=true` | 读取该记录全部消息，重组完整原文 |
+| 保存或更新会话 | 在既有完整正文接口下重建该会话消息与有关检索切片 |
 
-## 合成数据读取检查
+这里“时间线”指按更新时间排列的 `RAG记忆库时间线.md` 文本清单。默认详情中的省略项和 `context` 是读取视图，不能当完整正文回写。若明确配置搜索返回 `raw_dialogue`，兼容路径会按需要读取完整正文。
 
-2026-10-29 在临时 SQLite 库中，用同一份虚构聊天分别执行完整读取和默认搜索的轻量读取。以下记录读取期间 Python 分配的峰值，单位 KiB，包含结果对象；它不代表数据库原生内存、进程总内存或整套检索的峰值。
+## 一致性与恢复
 
-| 消息数 | 完整读取 | 轻量读取 |
-| --- | ---: | ---: |
-| 1,000 | 1,788.7 | 26.0 |
-| 10,000 | 18,034.6 | 22.1 |
+主记录、消息和检索切片在一个 MongoDB 事务中提交，本机服务使用单节点副本集。消息重排在事务内删除旧消息并按原编号重写，避免唯一序号冲突；失败回滚。单条文档超过 16 MiB 时整次写入失败，不截断正文。
 
-这是单次合成样例，用于检查确实避开了大对话解码，不作为固定提升比例。自动测试同时在 SQLite 层禁止读取原文列，并禁止调用完整原文解码函数，验证默认轻量读取仍然成功；显式配置搜索返回原文时另测完整读取兼容分支。
+应用串行协调业务调用，现有跨进程写锁继续覆盖数据库与外部向量文件刷新。提交后再生成 Markdown 与更新向量，数据库事务不覆盖外部文件；原来的索引校验和重建恢复机制保留。不自动重放结果未知的写操作。
 
-日常开发回归可以设置 `MEMORY_RAG_CONCURRENCY_ROUNDS=2`，缩短并发用例的重复轮数；完整压力验证使用默认 20 轮。两种设置都仍覆盖独立进程并发，完整测试的耗时主要包括反复启动服务进程。
+迁移在写锁内冻结 SQLite 与对应向量，分批提交、保存检查点，再核验全部逻辑记录、消息、检索文本和索引 ID。文件按北京时间日期隔离，恢复查找所有历史日期，使用原批次快照。未经核验完成的 MongoDB 库拒绝正常服务。反向导出也持有应用写锁，核验 SQLite 并复制匹配向量，生成报告。
+
+## 归档 Agent 原生只读查询
+
+先读取当前主项目 `config/settings.yaml`，使用其中的后端、地址和库名。MongoDB 示例：
+
+```python
+import yaml
+from pymongo import MongoClient
+
+config = yaml.safe_load(open('config/settings.yaml', encoding='utf-8'))
+settings = config['storage']['mongodb']
+from app_security import mongo_client_options
+from app_runtime import load_config
+full_config = load_config()
+db = MongoClient(settings['uri'], **mongo_client_options(full_config, 'reader'))[settings['database']]
+cards = list(db.chat_events.find(
+    {'session_id': source_session_id},
+    {'title': 1, 'created_at': 1, 'updated_at': 1, 'tags': 1, 'source_paths': 1}
+))
+# Agent 根据多条证据选择候选，不按“最新一条”自动替代判断。
+messages = list(db.chat_messages.find(
+    {'chat_event_id': selected_record_id}
+).sort('seq', 1))
+```
+
+`session_id` 是一种查询线索，历史记录可能只在标签、来源路径或 `dialogue_header.metadata` 中留有来源信息。Agent 自行组合 `find` / 只读聚合与现有 `search` 核对候选。正式环境使用 MongoDB 只读账号，数据库层拒绝该账号写入。不得用原生写命令更改核心记忆，写入统一使用现有 MCP 工具，以同步检索切片与向量。
+
+归档恢复沿用 `chat-archive-agent/reviews/YYYY-MM-DD/<session_id>/<review_id>/`。先检查所有日期的未完成项与最后成功来源位置；只挂起有疑问的会话，其余继续处理。更新前获取目标的最新完整正文，写结果不明时先核实，再决定重试。
+
+## 受管理的正式写入
+
+正式配置开启 `security.managed_writes_only` 与 `mongodb_auth`。内部存储工厂及向量写入帮助函数仅在主程序或其维护进程中使用。每次工具写入保存未完成标记，MongoDB 事务内更新数据版本，索引完成后核对 ID 顺序与文件哈希。发现中断或外部修改时阻止检索及后续写入，不能把旧向量解释为新数据。数据库角色是权限限制；同 Windows 账号下的 Python 运行时检查和文件哈希属于调用边界与一致性检测，不能替代独立服务账号的文件权限。详见 `write-boundary.md`。

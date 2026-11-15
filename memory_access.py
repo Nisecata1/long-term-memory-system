@@ -25,6 +25,7 @@ def read_details(
     read_records: ReadRecords,
     normalize_ids: NormalizeIds,
     build_context: BuildContext,
+    read_views=None,
 ) -> dict[str, Any]:
     """Load each requested record once and select its output-only chat view."""
     normalized_ids = normalize_ids(record_ids)
@@ -37,6 +38,12 @@ def read_details(
             for record_id, message_ids in anchors_by_id.items()
         ):
             raise ValueError("matched_message_ids must map requested record IDs to non-empty message ID strings.")
+
+    if read_views is not None:
+        loaded = read_views(normalized_ids, anchors_by_id, full_dialogue)
+        by_id = {e["id"]: e for e in loaded}
+        return {"ids":normalized_ids,"records":[by_id[i] for i in normalized_ids if i in by_id],
+                "missing_ids":[i for i in normalized_ids if i not in by_id]}
 
     entries_by_id = {
         str(entry.get("id") or "").strip(): entry

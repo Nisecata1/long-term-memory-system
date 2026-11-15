@@ -13,3 +13,7 @@ models/*
 *.sqlite-*
 *.sqlite3
 *.sqlite3-*
+output/
+.playwright-cli/
+wal/*
+!wal/Write-Ahead Logging文件放这个文件夹里.txt
