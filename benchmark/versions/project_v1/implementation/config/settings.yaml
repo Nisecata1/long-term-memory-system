@@ -1,0 +1,66 @@
+embedding:
+  device: cpu
+  model_path: ../../../../../models/bge-m3
+memory:
+  kind_values:
+  - project_record
+  - chat_event
+  - fact
+  - project_registry
+  - field_record
+paths:
+  ai_memory_dir: ..
+  data_dir: ../memory-rag-mcp-data
+  embeddings_path: ../memory-rag-mcp-data/memory_embeddings.npy
+  index_path: ../memory-rag-mcp-data/memory.faiss
+  meta_path: ../memory-rag-mcp-data/meta_NpyRow-to-id.json
+  timeline_path: ../memory-rag-mcp-data/RAG记忆库时间线.md
+results:
+  returnMessageNum: 10
+  search_fields:
+  - id
+  - memory_kind
+  - updated_at
+  - created_at
+  - title
+  - short_summary
+  - overview_summary
+  - project_id
+  - tags
+  - reference_doc_path
+retrieval:
+  chat_event_chunk_max_tokens: 1024
+  chat_event_chunk_overlap_tokens: 128
+  field_candidates:
+  - title
+  - short_summary
+  - problem_background
+  - analysis
+  - action_steps
+  - validation_result
+  - tags
+  - reference_doc_path
+  field_labels:
+    action_steps: 步骤
+    analysis: 分析
+    detailed_summary: 详细总结
+    overview_summary: 项目概述
+    problem_background: 问题背景
+    reference_doc_path: 参考文档
+    short_summary: 简短摘要
+    tags: 标签
+    title: 标题
+    validation_result: 验证结果
+search:
+  max_top_k: 20
+  message_score_gap: 0.2
+  message_top_k: 3
+  min_similarity: null
+server:
+  name: memory-rag-mcp
+storage:
+  backend: sqlite
+  sqlite_path: ../memory-rag-mcp-data/memory.db
+summary:
+  short_summary_max_length: 120
+  tag_fallback_limit: 6

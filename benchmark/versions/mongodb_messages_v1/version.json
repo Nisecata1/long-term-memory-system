@@ -1,0 +1,33 @@
+{
+  "schema_version": 1,
+  "id": "mongodb_messages_v1",
+  "label": "MongoDB individual messages / standalone memory application",
+  "protocol": "memory-retrieval-v1",
+  "enabled": true,
+  "default": false,
+  "aliases": [],
+  "result_key": "mongodb_messages_v1",
+  "adapter": "adapter.py",
+  "config": "config.json",
+  "source_files": [
+    "memory_service.py",
+    "server_utils.py",
+    "embedding_utils.py",
+    "memory_domain.py",
+    "memory_store.py",
+    "memory_access.py",
+    "mongo_store.py",
+    "application.py",
+    "api_http.py",
+    "app_runtime.py",
+    "app_security.py",
+    "mongo_runtime.py",
+    "windows_launch.py",
+    "index_integrity.py",
+    "record_codec.py",
+    "migration.py",
+    "config/settings.yaml",
+    "requirements.txt",
+    "run.ps1"
+  ]
+}

@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "dataset": "data/processed/locomo-demo-v1",
-  "project_dir": "..",
+  "project_dir": "versions/project_v1/implementation",
   "split": "dev",
   "top_k": 5,
   "window_radius": 10,
