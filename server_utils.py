@@ -19,7 +19,7 @@ import time
 import threading
 import uuid
 from datetime import datetime
-from contextlib import closing, contextmanager
+from contextlib import closing, contextmanager, nullcontext
 from functools import lru_cache, wraps
 from pathlib import Path
 from typing import Annotated, Any, Literal
@@ -34,7 +34,12 @@ CURRENT_DIR = Path(__file__).resolve().parent
 if str(CURRENT_DIR) not in sys.path:
     sys.path.insert(0, str(CURRENT_DIR))
 
-from embedding_utils import l2_normalize, load_embedding_tokenizer, load_sentence_embedder
+from embedding_utils import (
+    l2_normalize,
+    load_embedding_tokenizer,
+    load_sentence_embedder,
+    release_cuda_cache,
+)
 
 import memory_domain
 from memory_store import (
@@ -58,7 +63,7 @@ from memory_store import SQLiteMemoryStore, StorePolicy, StoreTransaction, unwra
 
 
 CONFIG_DIR = CURRENT_DIR / "config"  # 项目配置目录。
-CONFIG_PATH = CONFIG_DIR / "settings.yaml"  # 项目 YAML 配置文件。
+CONFIG_PATH = Path(os.environ.get("MEMORY_RAG_CONFIG", str(CONFIG_DIR / "settings.yaml"))).resolve()  # 项目 YAML 配置文件。
 
 
 # 把 YAML 配置里的路径值解析成当前项目可直接使用的绝对路径；相对路径一律相对脚本文件所在目录。
@@ -138,9 +143,38 @@ def load_project_config() -> dict[str, Any]:
     if storage_config and not isinstance(storage_config, dict):
         raise RuntimeError(f"Section 'storage' in {CONFIG_PATH.name} must be an object when present.")
     storage_backend = str(storage_config.get("backend") or "sqlite").strip().lower()
-    if storage_backend != "sqlite":
-        raise RuntimeError(f"storage.backend in {CONFIG_PATH.name} must currently be 'sqlite'.")
+    if storage_backend not in {"sqlite", "mongodb"}:
+        raise RuntimeError(f"storage.backend in {CONFIG_PATH.name} must be 'sqlite' or 'mongodb'.")
     sqlite_path = resolve_configured_path(str(storage_config.get("sqlite_path") or "../memory-rag-mcp-data/memory.db"))
+
+    mongodb_config=storage_config.get("mongodb") or {}
+    application_config=raw_config.get("application") or {}
+    security_config=raw_config.get('security') or {}
+    if not isinstance(security_config,dict):raise RuntimeError('security must be an object')
+    for flag in ('managed_writes_only','mongodb_auth'):
+        if flag in security_config and type(security_config[flag]) is not bool:raise RuntimeError(f'security.{flag} must be a boolean')
+    if security_config.get('managed_writes_only') and (storage_backend!='mongodb' or not security_config.get('mongodb_auth')):
+        raise RuntimeError('The managed write profile requires MongoDB authentication')
+    if security_config.get('mongodb_auth') and not isinstance(security_config.get('credentials_file'),str):
+        raise RuntimeError('security.credentials_file is required for MongoDB authentication')
+    if not isinstance(mongodb_config,dict) or not isinstance(application_config,dict):
+        raise RuntimeError("storage.mongodb and application must be objects")
+    if storage_backend=="mongodb":
+        if not isinstance(mongodb_config.get("uri"),str) or not mongodb_config["uri"].strip():
+            raise RuntimeError("storage.mongodb.uri is required")
+        if not isinstance(mongodb_config.get("database"),str) or not mongodb_config["database"].strip():
+            raise RuntimeError("storage.mongodb.database is required")
+        if not isinstance(mongodb_config.get("local",{}),dict):
+            raise RuntimeError("storage.mongodb.local must be an object")
+    if application_config:
+        if application_config.get("host","127.0.0.1") not in {"127.0.0.1","localhost"}:
+            raise RuntimeError("application.host must be localhost")
+        port=application_config.get("port",18761)
+        if type(port) is not int or not 1<=port<=65535:
+            raise RuntimeError("application.port must be an integer between 1 and 65535")
+        for flag in ("visible_console","preload_model"):
+            if flag in application_config and type(application_config[flag]) is not bool:
+                raise RuntimeError(f"application.{flag} must be a boolean")
 
     # 第五阶段：解析主数据结构、摘要策略和搜索限制这类业务规则配置。
     kind_values = memory_config.get("kind_values")
@@ -214,6 +248,9 @@ def load_project_config() -> dict[str, Any]:
         "embed_model_path": embed_model_path,
         "embed_device": embed_device,
         "storage_backend": storage_backend,
+        "mongodb": storage_config.get("mongodb", {}),
+        "application": raw_config.get("application", {}),
+        "security": security_config,
         "sqlite_path": sqlite_path,
         "memory_kind_values": set(normalized_kind_values),
         "tag_fallback_limit": tag_fallback_limit,
@@ -278,7 +315,7 @@ REBUILD_STATE_PATH = DATA_DIR / "rebuild_state.json"  # 后台全量重建状态
 WRITE_LOCK_PATH = DATA_DIR / ".memory-rag-write.lock"  # 跨 stdio 进程串行化主数据和索引写入。
 EMBED_MODEL_PATH = PROJECT_CONFIG["embed_model_path"]  # YAML 配置中的本地嵌入模型目录。
 EMBED_DEVICE = PROJECT_CONFIG["embed_device"]  # YAML 配置中的嵌入设备。
-STORAGE_BACKEND = PROJECT_CONFIG["storage_backend"]  # 当前主数据存储后端；本轮固定为 sqlite。
+STORAGE_BACKEND = PROJECT_CONFIG["storage_backend"]  # 配置选择的主数据存储后端。
 SQLITE_PATH = PROJECT_CONFIG["sqlite_path"]  # SQLite 主数据文件。
 
 # 这一组是业务规则与返回裁剪常量，负责约束搜索上限、检索字段以及接口默认返回字段。
@@ -418,6 +455,8 @@ def ensure_memory_dir() -> None:
 @contextmanager
 def cross_process_write_lock(timeout_seconds: float = 30.0):
     """Serialize one complete write/index refresh across independent MCP processes."""
+    from app_security import require_managed_runtime
+    require_managed_runtime(PROJECT_CONFIG)
     ensure_memory_dir()
     WRITE_LOCK_PATH.parent.mkdir(parents=True, exist_ok=True)
     with WRITE_LOCK_PATH.open("a+b") as lock_handle:
@@ -494,24 +533,26 @@ def serialized_write(function):
 
 
 # 打开一条 SQLite 连接，并统一设置本项目需要的基础 PRAGMA。
-def get_memory_store() -> SQLiteMemoryStore:
-    return SQLiteMemoryStore(
-        SQLITE_PATH,
-        StorePolicy(
-            normalize_list=normalize_list,
-            normalize_raw_dialogue=normalize_raw_dialogue,
-            normalize_record_ids=normalize_record_ids,
-            build_short_summary=build_short_summary,
-            collapse_text=collapse_text,
-            sort_entries=sort_entries,
-            build_indexable_entry_payloads=build_indexable_entry_payloads,
-            is_field_record_entry=is_field_record_entry,
-            supported_field_names=SUPPORTED_FIELD_RECORD_SOURCE_FIELDS,
-        ),
-        directories=(AI_MEMORY_DIR, DATA_DIR),
-        init_lock=_SQLITE_INIT_LOCK,
-        schema_version=SQLITE_SCHEMA_VERSION,
-    )
+_MONGO_STORES = {}
+
+def get_memory_store():
+    from app_security import require_managed_runtime, mongo_client_options
+    require_managed_runtime(PROJECT_CONFIG)
+    policy = StorePolicy(normalize_list=normalize_list, normalize_raw_dialogue=normalize_raw_dialogue,
+        normalize_record_ids=normalize_record_ids, build_short_summary=build_short_summary,
+        collapse_text=collapse_text, sort_entries=sort_entries,
+        build_indexable_entry_payloads=build_indexable_entry_payloads,
+        is_field_record_entry=is_field_record_entry, supported_field_names=SUPPORTED_FIELD_RECORD_SOURCE_FIELDS)
+    if STORAGE_BACKEND == "mongodb":
+        from mongo_store import MongoMemoryStore
+        config = PROJECT_CONFIG["mongodb"]
+        key=(config["uri"],config["database"])
+        if key not in _MONGO_STORES:
+            security_config={"security":PROJECT_CONFIG["security"],"storage":{"mongodb":config}}
+            _MONGO_STORES[key]=MongoMemoryStore(*key,policy,client_options=mongo_client_options(security_config))
+        return _MONGO_STORES[key]
+    return SQLiteMemoryStore(SQLITE_PATH, policy, directories=(AI_MEMORY_DIR,DATA_DIR),
+        init_lock=_SQLITE_INIT_LOCK,schema_version=SQLITE_SCHEMA_VERSION)
 
 
 def get_sqlite_connection() -> sqlite3.Connection:
@@ -717,8 +758,14 @@ def iter_public_entries_for_timeline(batch_size: int=SQLITE_REBUILD_BATCH_SIZE) 
 
 
 # 确保 SQLite 主数据层已准备好；这里只接管已经切到分表结构的库或全新空库。
+def ensure_store_ready() -> None:
+    store=get_memory_store()
+    return store.ensure_store_ready() if hasattr(store,"ensure_store_ready") else store.ensure_sqlite_store_ready()
+
+
+# Compatibility for earlier maintenance tools and isolated SQLite tests.
 def ensure_sqlite_store_ready() -> None:
-    return get_memory_store().ensure_sqlite_store_ready()
+    return ensure_store_ready()
 
 
 # 把自由文本压缩成单行紧凑字符串，避免空白符干扰存储和字段比较。
@@ -857,7 +904,7 @@ def is_field_record_entry(entry: dict[str, Any]) -> bool:
     return str(entry.get("memory_kind") or "").strip() == "field_record"
 
 
-# 按主记忆类型返回允许 update 的业务字段集合；server.py 会先拿它校验补丁，再决定是否继续重建 payload。
+# 按主记忆类型返回允许 update 的业务字段集合；memory_service.py 先校验补丁，再决定是否重建 payload。
 def get_update_allowed_fields_for_memory_kind(memory_kind: str) -> tuple[str, ...]:
     normalized_memory_kind = str(memory_kind or "").strip()
     if normalized_memory_kind == "project_record":
@@ -1883,6 +1930,8 @@ def load_store() -> dict[str, Any]:
 
 # 以原子方式写文本文件，避免中途写坏记忆文件。
 def write_text_atomic(path: Path, text: str) -> None:
+    from app_security import require_managed_runtime
+    require_managed_runtime(PROJECT_CONFIG)
     ensure_memory_dir()
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp_path = path.with_suffix(path.suffix + ".tmp")
@@ -2195,6 +2244,8 @@ def launch_background_full_rebuild(
 
 # 以原子方式写本地 embedding 缓存矩阵，保证向量缓存不会在中途写坏。
 def write_embeddings_atomic(path: Path, embeddings: np.ndarray) -> None:
+    from app_security import require_managed_runtime
+    require_managed_runtime(PROJECT_CONFIG)
     ensure_memory_dir()
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp_path = path.with_suffix(path.suffix + ".tmp")
@@ -2232,13 +2283,17 @@ def sort_entries(entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
 
 # 渲染按最近更新时间整理的人类可读 Markdown 时间线。
+def store_location_label():
+    return "MongoDB / "+PROJECT_CONFIG["mongodb"]["database"] if STORAGE_BACKEND=="mongodb" else str(SQLITE_PATH)
+
+
 def build_timeline_markdown(entries: list[dict[str, Any]]) -> str:
     lines = [
         "# RAG 记忆库时间线",
         "",
         "> 该文件由 MCP 的 save 接口自动生成和更新，请不要把它当作手工维护文档。",
         "> 这是 RAG 记忆库的按最近更新时间整理的时间线视图，用于人类回顾，不是主数据源。",
-        f"> 主数据源：{SQLITE_PATH}",
+        f"> 主数据源：{store_location_label()}",
         "",
         f"> 自动生成时间：{now_iso()}",
         "",
@@ -2290,7 +2345,7 @@ def build_timeline_markdown_from_batches(entry_batches: Any) -> str:
         "",
         "> 该文件由 MCP 的 save 接口自动生成和更新，请不要把它当作手工维护文档。",
         "> 这是 RAG 记忆库的按最近更新时间整理的时间线视图，用于人类回顾，不是主数据源。",
-        f"> 主数据源：{SQLITE_PATH}",
+        f"> 主数据源：{store_location_label()}",
         "",
         f"> 自动生成时间：{now_iso()}",
         "",
@@ -2350,6 +2405,7 @@ def resolve_embed_device() -> str:
 
 # 为当前 embedding 模型目录生成稳定的身份摘要；
 # save/update 的缓存复用判断、search 的索引一致性校验和 meta 写盘都会用到它。
+# 指纹只绑定模型文件内容而不绑定目录绝对路径，移动工作区位置后无需重算全库向量。
 def build_embedding_model_fingerprint(model_path: str) -> str:
     normalized_model_path = str(model_path or "").strip()
     if not normalized_model_path:
@@ -2367,6 +2423,7 @@ def build_embedding_model_fingerprint(model_path: str) -> str:
         "special_tokens_map.json",
         "tokenizer_config.json",
         "README.md",
+        "1_Pooling/config.json",
     )
     large_hash_targets = (
         "pytorch_model.bin",
@@ -2378,12 +2435,13 @@ def build_embedding_model_fingerprint(model_path: str) -> str:
     )
     sample_size = 64 * 1024
     digest = hashlib.sha256()
-    digest.update(f"model_dir={model_dir.resolve()}".encode("utf-8"))
+    hashed_any = False
 
     for relative_name in small_hash_targets:
         target_path = model_dir / relative_name
         if not target_path.is_file():
             continue
+        hashed_any = True
         digest.update(f"small:{relative_name}:".encode("utf-8"))
         with target_path.open("rb") as handle:
             digest.update(handle.read())
@@ -2392,6 +2450,7 @@ def build_embedding_model_fingerprint(model_path: str) -> str:
         target_path = model_dir / relative_name
         if not target_path.is_file():
             continue
+        hashed_any = True
         target_size = target_path.stat().st_size
         digest.update(f"large:{relative_name}:{target_size}:".encode("utf-8"))
         with target_path.open("rb") as handle:
@@ -2401,7 +2460,105 @@ def build_embedding_model_fingerprint(model_path: str) -> str:
                 handle.seek(tail_offset)
                 digest.update(handle.read(sample_size))
 
+    if not hashed_any:
+        fallback_files = sorted(
+            path for path in model_dir.rglob("*") if path.is_file()
+        )
+        if not fallback_files:
+            digest.update(b"empty-model-dir")
+        else:
+            for file_path in fallback_files:
+                relative_posix = file_path.relative_to(model_dir).as_posix()
+                digest.update(
+                    f"file:{relative_posix}:{file_path.stat().st_size}:".encode("utf-8")
+                )
+
     return digest.hexdigest()
+
+
+EMBED_MAX_BATCH_SIZE = 32
+EMBED_MAX_BATCH_CHARS = 16000
+
+
+def _is_cuda_oom_error(error: BaseException) -> bool:
+    return isinstance(error, RuntimeError) and "out of memory" in str(error).lower()
+
+
+def _inference_context():
+    torch_module = sys.modules.get("torch")
+    inference_mode = getattr(torch_module, "inference_mode", None)
+    return inference_mode() if callable(inference_mode) else nullcontext()
+
+
+def _coerce_embedding_rows(raw_embeddings: Any) -> np.ndarray:
+    embeddings = np.asarray(raw_embeddings, dtype="float32")
+    if embeddings.ndim == 1:
+        embeddings = embeddings.reshape(1, -1)
+    return embeddings
+
+
+def _iter_length_balanced_batches(
+    texts: list[str],
+    max_batch_size: int = EMBED_MAX_BATCH_SIZE,
+    max_batch_chars: int = EMBED_MAX_BATCH_CHARS,
+) -> list[tuple[list[int], list[str]]]:
+    indexed_texts = sorted(enumerate(texts), key=lambda item: len(item[1]))
+    batches: list[tuple[list[int], list[str]]] = []
+    batch_indices: list[int] = []
+    batch_texts: list[str] = []
+    batch_max_len = 0
+
+    for index, text in indexed_texts:
+        text_len = len(text)
+        candidate_max_len = max(batch_max_len, text_len)
+        padded_chars = (len(batch_indices) + 1) * candidate_max_len
+        if batch_indices and (
+            len(batch_indices) >= max_batch_size or padded_chars > max_batch_chars
+        ):
+            batches.append((batch_indices, batch_texts))
+            batch_indices = []
+            batch_texts = []
+            batch_max_len = 0
+            candidate_max_len = text_len
+        batch_indices.append(index)
+        batch_texts.append(text)
+        batch_max_len = candidate_max_len
+
+    if batch_indices:
+        batches.append((batch_indices, batch_texts))
+    return batches
+
+
+def _encode_chunk_with_oom_backoff(
+    chunk_texts: list[str],
+    embedder: Any,
+    *,
+    retried_single: bool = False,
+) -> np.ndarray:
+    try:
+        with _inference_context():
+            raw_embeddings = embedder.encode(
+                chunk_texts,
+                convert_to_numpy=True,
+                show_progress_bar=False,
+            )
+        return _coerce_embedding_rows(raw_embeddings)
+    except RuntimeError as error:
+        if not _is_cuda_oom_error(error):
+            raise
+        release_cuda_cache()
+        if len(chunk_texts) > 1:
+            midpoint = len(chunk_texts) // 2
+            left = _encode_chunk_with_oom_backoff(chunk_texts[:midpoint], embedder)
+            right = _encode_chunk_with_oom_backoff(chunk_texts[midpoint:], embedder)
+            return np.vstack([left, right]).astype("float32")
+        if not retried_single:
+            return _encode_chunk_with_oom_backoff(
+                chunk_texts,
+                embedder,
+                retried_single=True,
+            )
+        raise
 
 
 # 缓存 sentence-transformers 模型实例，避免每次工具调用都重复加载。
@@ -2416,15 +2573,34 @@ def get_embedding_tokenizer(model_path: str) -> Any:
 
 
 # 把文本批量编码成归一化后的 float32 向量，供 FAISS 使用。
+# 通过按长度分组控制单批填充规模，并在发生显存不足时自动二分退避，避免长文本批次撑爆显存。
 def encode_texts(texts: list[str], embedder: Any) -> np.ndarray:
-    embeddings = embedder.encode(
-        texts,
-        convert_to_numpy=True,
-        show_progress_bar=False,
-    )
-    if embeddings.ndim == 1:
-        embeddings = embeddings.reshape(1, -1)
-    return l2_normalize(embeddings).astype("float32")
+    text_list = list(texts)
+    if not text_list:
+        return _coerce_embedding_rows(
+            embedder.encode(
+                text_list,
+                convert_to_numpy=True,
+                show_progress_bar=False,
+            )
+        )
+
+    if len(text_list) == 1:
+        embeddings = _encode_chunk_with_oom_backoff(text_list, embedder)
+        return l2_normalize(embeddings).astype("float32")
+
+    assembled: np.ndarray | None = None
+    for batch_indices, batch_texts in _iter_length_balanced_batches(text_list):
+        batch_embeddings = _encode_chunk_with_oom_backoff(batch_texts, embedder)
+        if assembled is None:
+            assembled = np.empty(
+                (len(text_list), batch_embeddings.shape[1]),
+                dtype="float32",
+            )
+        assembled[batch_indices] = batch_embeddings
+
+    assert assembled is not None
+    return l2_normalize(assembled).astype("float32")
 
 
 # 构建 id 到完整记录的内存映射，便于搜索命中后快速回源主数据。
@@ -2565,6 +2741,8 @@ def rebuild_index_from_embeddings(
     model_path: str,
     embedding_model_fingerprint: str,
 ) -> dict[str, Any]:
+    from app_security import require_managed_runtime
+    require_managed_runtime(PROJECT_CONFIG)
     if not entry_ids:
         for artifact_path in (EMBEDDINGS_PATH, INDEX_PATH, META_PATH):
             if artifact_path.exists():
@@ -2626,18 +2804,21 @@ def rebuild_vector_index(
         ordered_entry_ids: list[str] = []
         embedding_batches: list[np.ndarray] = []
         resolved_embedder = embedder
-        for entry_batch in iter_index_entries_in_batches():
-            indexable_payloads = build_indexable_entry_payloads(entry_batch)
-            if not indexable_payloads:
-                continue
-            if resolved_embedder is None:
-                resolved_embedder = get_embedder(resolved_model_path, resolve_embed_device())
-            ordered_entry_ids.extend([entry_id for entry_id, _, _ in indexable_payloads])
-            batch_embeddings = encode_texts(
-                [retrieval_text for _, _, retrieval_text in indexable_payloads],
-                resolved_embedder,
-            )
-            embedding_batches.append(batch_embeddings)
+        try:
+            for entry_batch in iter_index_entries_in_batches():
+                indexable_payloads = build_indexable_entry_payloads(entry_batch)
+                if not indexable_payloads:
+                    continue
+                if resolved_embedder is None:
+                    resolved_embedder = get_embedder(resolved_model_path, resolve_embed_device())
+                ordered_entry_ids.extend([entry_id for entry_id, _, _ in indexable_payloads])
+                batch_embeddings = encode_texts(
+                    [retrieval_text for _, _, retrieval_text in indexable_payloads],
+                    resolved_embedder,
+                )
+                embedding_batches.append(batch_embeddings)
+        finally:
+            release_cuda_cache()
         if not ordered_entry_ids:
             return rebuild_index_from_embeddings(
                 [],

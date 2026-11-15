@@ -11,6 +11,9 @@ import server_utils as utils
 
 class MemoryStoreTransactionTests(unittest.TestCase):
     def setUp(self) -> None:
+        self._sqlite_backend_patch=patch.object(utils, "STORAGE_BACKEND", "sqlite")
+        self._sqlite_backend_patch.start()
+        self.addCleanup(self._sqlite_backend_patch.stop)
         self.stack = ExitStack()
         self.addCleanup(self.stack.close)
         self.root = Path(self.stack.enter_context(tempfile.TemporaryDirectory()))

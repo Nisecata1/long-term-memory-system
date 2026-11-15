@@ -12,13 +12,19 @@ from unittest.mock import patch
 
 import numpy as np
 
-import server
+import memory_service as server
 import server_utils as utils
 from memory_store import SQLiteMemoryStore
 
 
 class ReadOptimizationTests(unittest.TestCase):
     def setUp(self) -> None:
+        self._sqlite_backend_patch=patch.object(utils, "STORAGE_BACKEND", "sqlite")
+        self._sqlite_backend_patch.start()
+        self.addCleanup(self._sqlite_backend_patch.stop)
+        self._sqlite_service_patch=patch.object(server, "STORAGE_BACKEND", "sqlite")
+        self._sqlite_service_patch.start()
+        self.addCleanup(self._sqlite_service_patch.stop)
         self.temp_dir = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp_dir.cleanup)
         self.root = Path(self.temp_dir.name)

@@ -11,7 +11,7 @@ from unittest.mock import patch
 
 import numpy as np
 
-import server
+import memory_service as server
 import server_utils as utils
 
 
@@ -56,6 +56,12 @@ def build_dialogue(user_text: str, assistant_text: str) -> dict[str, object]:
 
 class ChatEventTests(unittest.TestCase):
     def setUp(self) -> None:
+        self._sqlite_backend_patch=patch.object(utils, "STORAGE_BACKEND", "sqlite")
+        self._sqlite_backend_patch.start()
+        self.addCleanup(self._sqlite_backend_patch.stop)
+        self._sqlite_service_patch=patch.object(server, "STORAGE_BACKEND", "sqlite")
+        self._sqlite_service_patch.start()
+        self.addCleanup(self._sqlite_service_patch.stop)
         self.temp_dir = tempfile.TemporaryDirectory()
         root = Path(self.temp_dir.name)
         self.db_path = root / "memory.db"
@@ -233,8 +239,10 @@ class ChatEventTests(unittest.TestCase):
         parameter_names = list(inspect.signature(server.save_chatEvent).parameters)
         self.assertEqual(parameter_names[:3], ["title", "short_summary", "raw_dialogue"])
         self.assertNotIn("detailed_summary", parameter_names)
-        registered_tool = server.server._tool_manager._tools["save_chatEvent"]
-        self.assertIs(registered_tool.fn, server.save_chatEvent)
+        tools = json.loads((Path(server.__file__).parent / "mcp/tools.json").read_text(encoding="utf-8"))
+        schema = next(tool["inputSchema"] for tool in tools if tool["name"] == "save_chatEvent")
+        self.assertEqual(list(schema["properties"])[:3], ["title", "short_summary", "raw_dialogue"])
+        self.assertNotIn("detailed_summary", schema["properties"])
 
         self.assertNotIn("detailed_summary", utils.get_update_allowed_fields_for_memory_kind("chat_event"))
         self.assertIn("raw_dialogue", utils.get_update_allowed_fields_for_memory_kind("chat_event"))
@@ -879,6 +887,43 @@ class ChatEventTests(unittest.TestCase):
         self.assertFalse(response["search_available"])
         self.assertEqual(response["index_refresh_reason"], "missing_ids")
         self.assertEqual(response["missing_entry_count"], 3)
+
+    def test_embedding_model_fingerprint_ignores_directory_path(self) -> None:
+        model_a = self._create_fake_model("model-location-a")
+        model_b = self._create_fake_model("model-location-b")
+        (model_a / "config.json").write_text('{"hidden_size": 1024}', encoding="utf-8")
+        (model_b / "config.json").write_text('{"hidden_size": 1024}', encoding="utf-8")
+
+        self.assertEqual(
+            utils.build_embedding_model_fingerprint(str(model_a)),
+            utils.build_embedding_model_fingerprint(str(model_b)),
+        )
+
+        (model_b / "config.json").write_text('{"hidden_size": 768}', encoding="utf-8")
+        self.assertNotEqual(
+            utils.build_embedding_model_fingerprint(str(model_a)),
+            utils.build_embedding_model_fingerprint(str(model_b)),
+        )
+
+    def test_encode_texts_preserves_order_and_recovers_from_cuda_oom(self) -> None:
+        reference_embedder = RecordingEmbedder()
+
+        class OomSensitiveEmbedder(RecordingEmbedder):
+            def encode(self, texts: list[str], **kwargs: object) -> np.ndarray:
+                if len(texts) > 1:
+                    raise RuntimeError("CUDA out of memory")
+                return super().encode(texts, **kwargs)
+
+        inputs = ["x" * 9000, "short-a", "y" * 7000, "short-b"]
+        expected = np.vstack([reference_embedder.encode([text]) for text in inputs]).astype("float32")
+        expected = utils.l2_normalize(expected).astype("float32")
+
+        oom_embedder = OomSensitiveEmbedder()
+        with patch.object(utils, "release_cuda_cache") as mocked_release:
+            actual = utils.encode_texts(inputs, oom_embedder)
+
+        np.testing.assert_allclose(actual, expected, rtol=1e-6, atol=1e-6)
+        self.assertGreaterEqual(mocked_release.call_count, 1)
 
 
 if __name__ == "__main__":
