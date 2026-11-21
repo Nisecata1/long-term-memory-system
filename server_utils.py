@@ -873,6 +873,11 @@ def normalize_list(values: list[str] | None) -> list[str]:
     return memory_domain.normalize_list(values)
 
 
+# 规范化来源路径列表，统一 Windows 分隔符并按归一化结果去重，保持稳定顺序。
+def normalize_source_paths(values: list[str] | None) -> list[str]:
+    return memory_domain.normalize_source_paths(values)
+
+
 # 解析记录时间戳，兼容旧的 YYYY-MM-DD 日期格式，并统一转成到秒的本地 ISO 字符串。
 def resolve_record_timestamp(value: str | None, fallback: str | None = None) -> str:
     last_error: ValueError | None = None
@@ -1455,7 +1460,7 @@ def build_payload(
         allow_legacy=allow_legacy_raw_dialogue,
     )
     resolved_project_id = collapse_text(project_id)
-    resolved_source_paths = normalize_list(coerce_source_path_list_input(source_paths))
+    resolved_source_paths = normalize_source_paths(coerce_source_path_list_input(source_paths))
     resolved_reference_doc_path = resolve_reference_doc_path(
         reference_doc_path,
         require_exists=validate_reference_doc_path,

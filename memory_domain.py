@@ -31,6 +31,10 @@ def normalize_json_metadata(value: dict[str, Any], field_path: str) -> dict[str,
         raise ValueError(f"{field_path} must contain only JSON-serializable values") from exc
 
 
+_URI_SCHEME_RE = re.compile(r"^[a-zA-Z][a-zA-Z0-9+.-]*://")
+_WINDOWS_DRIVE_RE = re.compile(r"^[A-Za-z]:/")
+
+
 def normalize_list(values: list[str] | None) -> list[str]:
     if not values:
         return []
@@ -41,6 +45,35 @@ def normalize_list(values: list[str] | None) -> list[str]:
         if not item or item in seen:
             continue
         seen.add(item)
+        cleaned.append(item)
+    return cleaned
+
+
+def normalize_source_path(value: str | None) -> str:
+    """Normalize separators and Windows extended prefixes in a single source path."""
+    cleaned = str(value or "").strip()
+    if not cleaned or _URI_SCHEME_RE.match(cleaned):
+        return cleaned
+    normalized = cleaned.replace("\\", "/")
+    if normalized.startswith("//?/"):
+        normalized = normalized[4:]
+    return normalized
+
+
+def normalize_source_paths(values: list[str] | None) -> list[str]:
+    """Normalize source paths and deduplicate across slashes and Windows drive casing."""
+    if not values:
+        return []
+    cleaned: list[str] = []
+    seen: set[str] = set()
+    for raw in values:
+        item = normalize_source_path(raw)
+        if not item:
+            continue
+        dedup_key = item.lower() if _WINDOWS_DRIVE_RE.match(item) else item
+        if dedup_key in seen:
+            continue
+        seen.add(dedup_key)
         cleaned.append(item)
     return cleaned
 

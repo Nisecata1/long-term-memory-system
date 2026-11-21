@@ -106,6 +106,27 @@ class MemoryDomainTests(unittest.TestCase):
         self.assertEqual(domain.normalize_list([" one ", "", "one", "two"]), ["one", "two"])
         self.assertEqual(json.loads(json.dumps(domain.normalize_raw_dialogue(dialogue(2)), ensure_ascii=False)), dialogue(2))
 
+    def test_normalize_source_paths_handles_slashes_prefixes_case_and_uris(self) -> None:
+        raw_paths = [
+            "  ",
+            r"\\?\C:\Users\ndir\.codex\sessions\a.jsonl",
+            "c:/Users/ndir/.codex/sessions/a.jsonl",
+            r"D:\Docs\Guide.md",
+            "D:/Docs/Guide.md",
+            "codex://threads/019e?view=raw",
+            "https://example.com/a\\b",
+            "https://example.com/a\\b",
+        ]
+        self.assertEqual(
+            domain.normalize_source_paths(raw_paths),
+            [
+                "C:/Users/ndir/.codex/sessions/a.jsonl",
+                "D:/Docs/Guide.md",
+                "codex://threads/019e?view=raw",
+                "https://example.com/a\\b",
+            ],
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
