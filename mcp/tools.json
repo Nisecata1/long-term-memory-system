@@ -301,7 +301,7 @@
           "examples": [
             [
               "chat_event",
-              "memory-rag-mcp",
+              "long-term-memory-system",
               "会话记录"
             ]
           ],
@@ -383,7 +383,7 @@
           "description": "可选。项目标签数组，会和 title、overview_summary 一起参与检索文本拼接。",
           "examples": [
             [
-              "memory-rag-mcp",
+              "long-term-memory-system",
               "SQLite",
               "项目升级"
             ]
@@ -497,7 +497,7 @@
             [
               "SQLite",
               "schema",
-              "memory-rag-mcp"
+              "long-term-memory-system"
             ]
           ],
           "title": "Tags"

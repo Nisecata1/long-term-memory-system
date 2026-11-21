@@ -1,6 +1,6 @@
-# memory-rag-mcp
+# long-term-memory-system
 
-这是一个独立运行的长期记忆程序，使用 MongoDB 保存会话、项目经验和事实，通过标准 HTTP JSON API 提供业务能力。NiceGUI 网页客户端和 Agent 的 MCP 适配器共享同一个主程序。手动启动后保持 PowerShell 窗口运行，Agent 首次连接也可自动启动本机程序。
+这是一个独立运行的长期记忆系统，使用 MongoDB 保存会话、项目经验和事实，通过标准 HTTP JSON API 提供业务能力。NiceGUI 网页客户端和 Agent 的 MCP 适配器共享同一个主程序。手动启动后保持 PowerShell 窗口运行，Agent 首次连接也可自动启动本机程序。
 
 ```mermaid
 flowchart LR
@@ -27,16 +27,16 @@ python -m pip install -r requirements.txt
 .\run.ps1 stop -Python 'C:\path\to\python.exe'
 ```
 
-推荐分别建立后端 `.venv` 和网页 `frontend/.venv`，安装各自的依赖。已安装根目录 `.venv` 时，`run.ps1` 默认使用该环境。另一个终端运行 `frontend/run.ps1` 启动网页。完整命令见网页说明。
+推荐分别建立后端 `.venv` 和网页 `frontend/.venv`，安装各自的依赖。已安装根目录 `.venv` 时，`run.ps1` 默认使用该环境。可直接双击 `frontend\run.bat` 启动网页端并自动打开浏览器，或在另一个终端运行 `frontend/run.ps1`（完整命令见网页说明）。
 
 `start` 在当前窗口运行；窗口显示程序地址和日志。Ctrl+C 或 `stop` 停止主程序，MongoDB 服务保留。自动启动默认打开一个 PowerShell 窗口。Windows MCP 客户端断开后主程序继续运行的行为已有真实客户端集成测试。
 
-Agent 的配置调用独立 `mcp/` 目录内的 `mcp/server.py`，例如：
+Agent 通过项目中的 `mcp/server.py` 连接长期记忆系统。以下配置沿用客户端注册名 `memory-rag-mcp`，已有工具权限可以继续使用。
 
 ```toml
 [mcp_servers.memory-rag-mcp]
-command = "C:\\path\\to\\python.exe"
-args = ["-u", "C:\\path\\to\\memory-rag-mcp\\mcp\\server.py"]
+command = "C:\\path\\to\\long-term-memory-system\\.venv\\Scripts\\python.exe"
+args = ["-u", "C:\\path\\to\\long-term-memory-system\\mcp\\server.py"]
 ```
 
 `mcp/server.py` 将八个工具映射到 `/api/v1` 下的 HTTP JSON 路由，网页请求同一套接口。`/docs` 提供交互式文档，`/openapi.json` 提供机器可读契约，`/health` 及 `/shutdown` 供生命周期命令使用。`application.py` 负责应用启动，`api_http.py` 负责 HTTP 接口，`memory_service.py` 提供普通业务函数，`mongo_store.py` 与 `memory_store.py` 实现存储。详细调用顺序见 [client-boundary.md](docs/client-boundary.md)。

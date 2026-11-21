@@ -28,7 +28,7 @@ async def run():
     url = await backend_url()
     definitions = json.loads(Path(__file__).with_name("tools.json").read_text(encoding="utf-8"))
     tools = [Tool(**definition) for definition in definitions]
-    server = Server("memory-rag-mcp")
+    server = Server("long-term-memory-system")
     async with MemoryClient(url) as client:
         @server.list_tools()
         async def list_tools():

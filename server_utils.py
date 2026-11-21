@@ -1,4 +1,4 @@
-"""memory-rag-mcp 的底层实现模块。
+"""长期记忆系统的底层实现模块。
 
 这个模块负责三件事：
 1. 保存高信息密度的结构化项目经验、会话事件和事实类记录。
@@ -485,7 +485,7 @@ def cross_process_write_lock(timeout_seconds: float = 30.0):
             except (BlockingIOError, OSError) as exc:
                 if time.monotonic() >= deadline:
                     raise TimeoutError(
-                        "Timed out waiting for another memory-rag-mcp write operation."
+                        "Timed out waiting for another long-term-memory-system write operation."
                     ) from exc
                 time.sleep(0.05)
         try:
@@ -2213,7 +2213,7 @@ def launch_background_full_rebuild(
                 index_refresh_reason,
                 missing_entry_count,
             ),
-            name="memory-rag-mcp-background-rebuild",
+            name="long-term-memory-system-background-rebuild",
             daemon=True,
         )
         try:
