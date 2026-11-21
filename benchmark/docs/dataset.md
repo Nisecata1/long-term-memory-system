@@ -21,7 +21,7 @@ data/raw/locomo/<固定提交>/
 
 准备脚本仅在 `data/raw/locomo` 保存公开文件，不读取私有记忆数据库。`source_manifest.json` 保存固定提交、原始下载 URL、实际 SHA256、文件大小、下载时间和许可证指纹。原文件还按固定版本的 Git blob SHA1 校验，已有文件不符时直接报错。
 
-旧私有测试库副本已移到仓库外的 `AI-memory/memory-rag-mcp-backups/`。现有题集 manifest 中的 `raw_source_manifest` 记录其生成时的位置，运行评测不会读取这个路径。仅移动原始文件的位置时，重复准备会保留既有 manifest 的字节和指纹；新生成题集记录 `data/raw/locomo`。语料、问题、标注或其他协议内容变化时，manifest 仍会更新，比较器照常检查一致性。
+旧私有测试库副本已移到仓库外的 `AI-memory/long-term-memory-system-backups/`。现有题集 manifest 中的 `raw_source_manifest` 记录其生成时的位置，运行评测不会读取这个路径。仅移动原始文件的位置时，重复准备会保留既有 manifest 的字节和指纹；新生成题集记录 `data/raw/locomo`。语料、问题、标注或其他协议内容变化时，manifest 仍会更新，比较器照常检查一致性。
 
 ## 两种 profile
 

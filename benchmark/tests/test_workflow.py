@@ -59,7 +59,7 @@ class WorkflowTests(unittest.TestCase):
 
     def test_project_adapter_rejects_production_directory_before_import(self):
         with self.assertRaises(ValueError):
-            ProjectRetriever([], project_dir=ROOT.parent, runtime_dir=ROOT.parent.parent / "memory-rag-mcp-data")
+            ProjectRetriever([], project_dir=ROOT.parent, runtime_dir=ROOT.parent.parent / "long-term-memory-system-data")
 
     def test_explicit_cli_flags_override_config(self):
         with tempfile.TemporaryDirectory() as temp:

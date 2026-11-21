@@ -17,7 +17,7 @@ def _initialize(request: dict[str, Any]) -> tuple[Any, Any, Any, dict[str, Any]]
     project_dir = Path(request["project_dir"]).resolve()
     runtime = Path(request["runtime_dir"]).resolve()
     allowed_runs = (Path(__file__).resolve().parents[2] / "runs").resolve()
-    production_data = (Path(__file__).resolve().parents[4] / "memory-rag-mcp-data").resolve()
+    production_data = (Path(__file__).resolve().parents[4] / "long-term-memory-system-data").resolve()
     if runtime == allowed_runs or not runtime.is_relative_to(allowed_runs) or runtime.is_relative_to(production_data):
         raise ValueError("Unsafe isolated runtime directory.")
     if not (project_dir / "server_utils.py").is_file() or not (project_dir / "server.py").is_file():

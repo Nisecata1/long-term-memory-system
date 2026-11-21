@@ -58,7 +58,7 @@ benchmark/
 
 公开数据、标准化数据、每次实验的数据库是三种不同产物。**不把公开问题、参考答案或证据标记存进检索库。** 正式记忆服务和项目源码无需改动。
 
-原始数据与标准化数据均由脚本准备，`data/raw/` 与 `data/processed/` 不进入 Git。旧私有测试库副本已移到仓库外的 `AI-memory/memory-rag-mcp-backups/`，不再放在 benchmark 中。
+原始数据与标准化数据均由脚本准备，`data/raw/` 与 `data/processed/` 不进入 Git。旧私有测试库副本已移到仓库外的 `AI-memory/long-term-memory-system-backups/`，不再放在 benchmark 中。
 
 ## 环境
 

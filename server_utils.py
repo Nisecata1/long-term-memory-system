@@ -147,7 +147,7 @@ def load_project_config() -> dict[str, Any]:
     storage_backend = str(storage_config.get("backend") or "sqlite").strip().lower()
     if storage_backend not in {"sqlite", "mongodb"}:
         raise RuntimeError(f"storage.backend in {CONFIG_PATH.name} must be 'sqlite' or 'mongodb'.")
-    sqlite_path = resolve_configured_path(str(storage_config.get("sqlite_path") or "../memory-rag-mcp-data/memory.db"))
+    sqlite_path = resolve_configured_path(str(storage_config.get("sqlite_path") or data_dir / "memory.db"))
 
     mongodb_config=storage_config.get("mongodb") or {}
     application_config=raw_config.get("application") or {}
