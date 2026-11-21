@@ -1,4 +1,4 @@
-# memory-rag-mcp 的 benchmark 工作区
+# long-term-memory-system 的 benchmark 工作区
 
 这里实现一个可以反复运行的**记忆检索评估流程**：固定公开语料和标注，分别运行 BM25 与当前项目的真实 BGE-M3 检索，保存逐题证据、成绩和报告。
 

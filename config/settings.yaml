@@ -1,5 +1,5 @@
 server:
-  name: memory-rag-mcp
+  name: long-term-memory-system
 paths:
   wal_dir: wal
   ai_memory_dir: ..

@@ -4,7 +4,7 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 if (-not (Test-Path -LiteralPath $PythonExe)) {
-    throw '请用 -PythonExe 指定已安装 memory-rag-mcp 依赖的 Python。只跑 BM25 时也可以指定普通 Python 并传 -Retrievers bm25。'
+    throw '请用 -PythonExe 指定已安装 long-term-memory-system 依赖的 Python。只跑 BM25 时也可以指定普通 Python 并传 -Retrievers bm25。'
 }
 & $PythonExe (Join-Path $PSScriptRoot 'run_benchmark.py') demo --retrievers $Retrievers
 exit $LASTEXITCODE

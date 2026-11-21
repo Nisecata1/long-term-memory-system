@@ -724,7 +724,7 @@ def save_chatEvent(
             description=(
                 "最终存储必有。推荐由 AI 传入标签数组；如果缺失，服务端会做基础兜底补全。"
             ),
-            json_schema_extra={"examples": [["chat_event", "memory-rag-mcp", "会话记录"]]},
+            json_schema_extra={"examples": [["chat_event", "long-term-memory-system", "会话记录"]]},
         ),
     ] = None,
     source_paths: Annotated[
@@ -778,7 +778,7 @@ def create_project(
         Field(
             default=None,
             description="可选。项目标签数组，会和 title、overview_summary 一起参与检索文本拼接。",
-            json_schema_extra={"examples": [["memory-rag-mcp", "SQLite", "项目升级"]]},
+            json_schema_extra={"examples": [["long-term-memory-system", "SQLite", "项目升级"]]},
         ),
     ] = None,
     source_paths: Annotated[
@@ -855,7 +855,7 @@ def save_project(
         Field(
             default=None,
             description="可选。项目问题标签数组；缺失时服务端会做基础兜底补全。",
-            json_schema_extra={"examples": [["SQLite", "schema", "memory-rag-mcp"]]},
+            json_schema_extra={"examples": [["SQLite", "schema", "long-term-memory-system"]]},
         ),
     ] = None,
     source_paths: Annotated[

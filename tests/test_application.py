@@ -41,7 +41,8 @@ class ApplicationIntegrationTests(unittest.TestCase):
                 async def exercise():
                     async with stdio_client(params) as (read,write):
                         async with ClientSession(read,write,read_timeout_seconds=timedelta(seconds=240)) as session:
-                            await session.initialize()
+                            initialized = await session.initialize()
+                            self.assertEqual(initialized.serverInfo.name, config["server"]["name"])
                             tools=(await session.list_tools()).tools
                             self.assertEqual({t.name for t in tools},{'save_fact','save_chatEvent','create_project','save_project','update','search','get_details_by_ids','delete_by_ids'})
                             pid=status(loaded)['pid']

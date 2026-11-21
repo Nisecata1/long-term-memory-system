@@ -53,7 +53,7 @@ def _crypt(data, decrypt=False):
     else:
         function = crypt.CryptProtectData
         function.argtypes = [ctypes.POINTER(Blob), wintypes.LPCWSTR, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, wintypes.DWORD, ctypes.POINTER(Blob)]
-        ok = function(ctypes.byref(source), 'memory-rag-mcp MongoDB credentials', None, None, None, 1, ctypes.byref(output))
+        ok = function(ctypes.byref(source), 'long-term-memory-system MongoDB credentials', None, None, None, 1, ctypes.byref(output))
     if not ok:
         raise ctypes.WinError(ctypes.get_last_error())
     kernel.LocalFree.argtypes = [ctypes.c_void_p]

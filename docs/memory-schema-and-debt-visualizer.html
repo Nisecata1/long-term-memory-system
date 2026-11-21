@@ -879,7 +879,7 @@
     const eras = {
       1: {
         title: "阶段 1（2026-07-22 ~ 08-05）：从无原文到 SQLite raw_dialogue 单列纯文本",
-        files: "memory-rag-mcp/memory_store.py（SQLite schema v3 → v4）",
+        files: "long-term-memory-system/memory_store.py（SQLite schema v3 → v4）",
         problem: "07-22 的 schema v3 只有 detailed_summary，根本没有 raw_dialogue 列（65 张初始卡）；07-29 升级 schema v4 后新增 raw_dialogue TEXT 列，早期直接写入包含【源片段】【来源线程】和 UUID 的纯文本串。",
         beforeAfter: `// 07-29 时的 SQLite chat_events.raw_dialogue 字段内容（整块纯文本）：
 "【来源线程】session_id=16799d7c-624e-4ac0-a9c7-6cf50336d8fc\\n总结与归档会话...\\nuser: ...\\nassistant: ..."`
@@ -921,7 +921,7 @@ if msg.get("timestamp"): msg_obj["timestamp"] = msg["timestamp"]
       },
       5: {
         title: "阶段 5（2026-10-29 ~ 11-14）：MongoDB 四集合拆分 + 严格 Agent 规范锁定旧前缀",
-        files: "memory-rag-mcp/mongo_store.py + docs/changes-2026-11-02.md + chat-archive-agent/PROJECT.md",
+        files: "long-term-memory-system/mongo_store.py + docs/changes-2026-11-02.md + chat-archive-agent/PROJECT.md",
         problem: "11-02 切库将当时 1,319 张卡、22,104 条消息与 31,298 条切片原样迁入 MongoDB；同时停用旧版 daily_archiver*.py，改由 Antigravity Agent 按严格规范归档（带上 source_kind='antigravity'、msg_sid8_step_seq_fp8 和 metadata.fingerprint）。但严禁回滚改写历史 msg-* 前缀与切片，从而形成‘28 张纯新卡全绿 + 老卡即使继续更新也永远前旧后新’的现状。",
         beforeAfter: `// ✅ 现行标准增量追加格式（仅追加新尾巴，绝不覆盖历史前缀 seq=0..k）
 message_id = f"msg_{sid[:8]}_{step}_{seq}_{fp[:8]}"
