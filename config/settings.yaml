@@ -3,14 +3,14 @@ server:
 paths:
   wal_dir: wal
   ai_memory_dir: ..
-  data_dir: ..\memory-rag-mcp-data
-  timeline_path: ..\memory-rag-mcp-data\RAG记忆库时间线.md
-  embeddings_path: ..\memory-rag-mcp-data\memory_embeddings.npy
-  index_path: ..\memory-rag-mcp-data\memory.faiss
-  meta_path: ..\memory-rag-mcp-data\meta_NpyRow-to-id.json
+  data_dir: ..\long-term-memory-system-data
+  timeline_path: ..\long-term-memory-system-data\RAG记忆库时间线.md
+  embeddings_path: ..\long-term-memory-system-data\memory_embeddings.npy
+  index_path: ..\long-term-memory-system-data\memory.faiss
+  meta_path: ..\long-term-memory-system-data\meta_NpyRow-to-id.json
 storage:
   backend: mongodb
-  sqlite_path: ..\memory-rag-mcp-data\memory.db
+  sqlite_path: ..\long-term-memory-system-data\memory.db
   mongodb:
     uri: mongodb://127.0.0.1:27028/?replicaSet=memory-rag-main&directConnection=true
     database: memory_rag

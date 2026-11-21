@@ -59,6 +59,8 @@ args = ["-u", "C:\\path\\to\\long-term-memory-system\\mcp\\server.py"]
 | `migration.artifacts_dir` | 按北京时间日期保存迁移快照、进度及核验报告 |
 | `security` | 受管理写入、MongoDB 账号权限、本机加密凭据文件 |
 
+正式配置从仓库同级的 `long-term-memory-system-data` 读取向量文件和时间线，历史备份保存在同级的 `long-term-memory-system-backups`。从旧目录名升级时，先停止后端，将原有的 `memory-rag-mcp-data` 和 `memory-rag-mcp-backups` 分别改为上述名称，然后再启动后端。
+
 本机 MongoDB 自动启动为单节点副本集，以便在一次事务中保存会话头、各条消息和检索切片。程序同时保留外部向量文件的写锁及重建恢复机制。数据库事务不覆盖 FAISS 文件。
 
 生产运行数据放在配置的本机目录；数据库运行文件不跟随 OneDrive 同步。迁移证据和导出按日期保存到工作区。原始会话来源路径仍照常指向用户的本地文件。

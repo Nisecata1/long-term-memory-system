@@ -13,7 +13,7 @@ class ProjectRetriever(JsonlWorkerClient):
         super().__init__(
             worker_path=Path(__file__).with_name("worker.py"),
             runtime_dir=runtime_dir,
-            protected_data=Path(__file__).resolve().parents[4] / "memory-rag-mcp-data",
+            protected_data=Path(__file__).resolve().parents[4] / "long-term-memory-system-data",
             init_payload={
                 "project_dir": str(project_dir), "records": normalize_records(records),
                 "window_radius": int(window_radius), "message_top_k": int(message_top_k),
