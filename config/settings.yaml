@@ -1,6 +1,7 @@
 server:
   name: memory-rag-mcp
 paths:
+  wal_dir: wal
   ai_memory_dir: ..
   data_dir: ..\memory-rag-mcp-data
   timeline_path: ..\memory-rag-mcp-data\RAG记忆库时间线.md

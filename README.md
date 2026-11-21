@@ -116,14 +116,17 @@ python application.py migrate --config config/settings.yaml --export-sqlite <独
 
 MCP 和网页都通过 HTTP 调用主程序业务入口，保存、更新和删除统一协调主记录、消息、切片和向量。普通外部脚本导入核心模块写入会被运行时检查拒绝；迁移、检查和修复使用 `application.py` 的维护命令。
 
-主程序在写入前保存未完成标记，数据库事务同时递增数据版本，向量更新后核对映射并保存文件哈希。中断留下未完成标记、数据库版本不一致或向量文件被外部改动时，搜索及进一步写入停止；完整详情仍可用于核实。恢复命令在主程序停止后运行：
+MongoDB 后端在修改业务数据前，将应用级预写日志写入配置项 `paths.wal_dir` 指定的目录。正式配置使用项目根目录的 `wal`。MongoDB 在业务事务内登记操作编号和数据版本。后端在同一次检查点中核验 NumPy 向量文件、FAISS 索引、行号映射和时间线。程序中断或电脑断电后，正常启动即可触发恢复。后端保留已提交的数据，重新发布或生成未完成的文件。恢复期间可以查看记录详情和 `/api/v1/status`，通过校验后恢复搜索和写入。程序会自行清理已完成操作的 WAL。
+
+需要手动检查、修复或重新生成检索切片时，先停止主程序，再执行对应命令。
 
 ```powershell
 python application.py verify --config config/settings.yaml
 python application.py repair-index --config config/settings.yaml
 python application.py refresh-timeline --config config/settings.yaml
+python application.py rebuild-fields --config config/settings.yaml
 ```
 
-`repair-index` 从数据库重建切片和索引，会重新向量化；正常迁移不会重新向量化。修改配置或文件后不要把不匹配的旧索引直接当作可用状态。
+`verify` 核对已登记的检查点。`repair-index` 读取数据库中现有的记录和切片，重新生成向量、行号映射及时间线。`refresh-timeline` 单独更新时间线。切片规则改变时使用 `rebuild-fields`，该命令在独立的 MongoDB 事务中重新生成切片并递增数据版本，然后重新生成派生文件。
 
 **文件权限边界：**目前主程序与 Agent 使用同一 Windows 账号。运行时检查、DPAPI 和文件哈希能限制普通调用并发现外部改动，不能阻止同账号程序故意绕过代码、解密凭据或任意写文件。要从操作系统层面限制向量文件的直接修改，需要让主程序和 MongoDB 使用独立服务账号，目录仅向该账号授予写权限，Agent/GUI 通过接口访问。这需要管理员安装服务，当前运行进程没有管理员权限，尚未配置此层隔离。详见 [写入边界设计](docs/write-boundary.md)。

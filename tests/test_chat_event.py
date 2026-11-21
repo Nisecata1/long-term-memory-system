@@ -67,6 +67,7 @@ class ChatEventTests(unittest.TestCase):
         self.db_path = root / "memory.db"
         self.data_dir = root / "data"
         self.artifact_paths = {
+            "WAL_DIR": root / "wal",
             "SQLITE_PATH": self.db_path,
             "DATA_DIR": self.data_dir,
             "AI_MEMORY_DIR": root,

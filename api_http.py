@@ -116,14 +116,25 @@ def create_app(service, utils, config, operation_lock, coordinator=None, shutdow
             raise ApiProblem(503, "STORAGE_UNAVAILABLE", "操作未完成，请核实记录状态后再决定是否重试。") from error
 
     def health_payload():
+        integrity = "unchecked"
+        if coordinator:
+            state = coordinator.state.find_one({"_id": "index_integrity"}) or {}
+            integrity = state.get("status", "unverified")
+            if coordinator.recovering:
+                integrity = "recovering"
+            elif coordinator.recovery_error:
+                integrity = "failed"
+            elif integrity == "ready" and coordinator.wal.pending():
+                integrity = "pending"
+        availability = {"recovering": "recovering", "failed": "degraded", "unverified": "degraded"}
         return {
-            "application": "memory-rag", "status": "ready", "api_version": "1",
+            "application": "memory-rag", "status": availability.get(integrity, "ready"), "api_version": "1",
             "pid": os.getpid(), "config_fingerprint": config.get("_fingerprint"),
             "backend": utils.STORAGE_BACKEND,
             "database": config.get("storage", {}).get("mongodb", {}).get("database"),
-            "managed_writes_only": bool(coordinator),
+            "managed_writes_only": config.get("security", {}).get("managed_writes_only", bool(coordinator)),
             "database_auth": bool(config.get("security", {}).get("mongodb_auth", False)),
-            "index_integrity": (coordinator.state.find_one({"_id": "index_integrity"}) or {}).get("status") if coordinator else "unchecked",
+            "index_integrity": integrity,
             "record_count": utils.count_public_store_entries(),
         }
 
@@ -159,7 +170,7 @@ def create_app(service, utils, config, operation_lock, coordinator=None, shutdow
         payload.update(
             rebuild_state=rebuild.get("state", "idle"),
             search_available=not integrity_error and integrity in ("ready", "unchecked") and rebuild.get("state") not in ("running", "failed"),
-            waiting_for_index=pending_worker or rebuild.get("state") == "running",
+            waiting_for_index=pending_worker or integrity == "recovering" or rebuild.get("state") == "running",
         )
         if integrity_error:
             payload["message"] = integrity_error

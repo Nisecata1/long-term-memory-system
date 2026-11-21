@@ -85,14 +85,28 @@ class MongoMemoryStore(RecordCodec):
     ensure_sqlite_store_ready = ensure_store_ready
 
     @contextmanager
-    def transaction(self) -> Iterator[MongoTransaction]:
+    def transaction(self, *, operation_id=None, base_revision=None) -> Iterator[MongoTransaction]:
         self.ensure_store_ready()
         with self.client.start_session() as session:
-            with session.start_transaction(read_concern=ReadConcern("snapshot"), write_concern=WriteConcern("majority")):
+            with session.start_transaction(read_concern=ReadConcern("snapshot"), write_concern=WriteConcern("majority", j=True)):
                 transaction=MongoTransaction(session)
                 yield transaction
                 if transaction.dirty:
-                    self.db['_schema'].update_one({'_id':'store_revision'},{'$inc':{'value':1}},upsert=True,session=session)
+                    schema = self.db['_schema']
+                    revision_filter = {'_id': 'store_revision'}
+                    increment = {'$inc': {'value': 1}}
+                    if operation_id is not None:
+                        claimed = schema.update_one(
+                            {'_id': 'index_integrity', 'status': 'pending', 'token': operation_id,
+                             'revision': base_revision, 'committed_revision': {'$exists': False}},
+                            {'$set': {'committed_revision': base_revision + 1}}, session=session)
+                        if claimed.matched_count != 1:
+                            raise RuntimeError('The WAL no longer owns this database transaction')
+                        revision_filter['value'] = base_revision
+                        increment['$set'] = {'last_operation_id': operation_id}
+                    changed = schema.update_one(revision_filter, increment, upsert=base_revision in (None, 0), session=session)
+                    if not changed.matched_count and changed.upserted_id is None:
+                        raise RuntimeError('The database revision changed before the transaction committed')
 
     @staticmethod
     def _mark_dirty(connection):

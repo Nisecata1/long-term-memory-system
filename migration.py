@@ -180,6 +180,14 @@ def export_sqlite(config_path,destination):
     source=utils.get_memory_store();destination=Path(destination).resolve()
     if destination.exists():raise FileExistsError('Rollback export must create a fresh SQLite file')
     with utils.cross_process_write_lock(timeout_seconds=180):
+        from write_ahead_log import WriteAheadLog
+        checkpoint = source.db['_schema'].find_one({'_id': 'index_integrity'})
+        if WriteAheadLog(utils.WAL_DIR).pending() or (checkpoint and checkpoint.get('status') != 'ready'):
+            raise RuntimeError('Finish WAL recovery or repair the index before exporting its files')
+        if checkpoint and checkpoint.get('wal_format') == 1:
+            import threading
+            from index_integrity import IndexCoordinator
+            IndexCoordinator(utils, threading.RLock()).check(force=True)
         target=SQLiteMemoryStore(destination,source.policy)
         exported={}
         for batch in source.iter_store_entries_in_batches():

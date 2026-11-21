@@ -20,6 +20,7 @@ import threading
 import uuid
 from datetime import datetime
 from contextlib import closing, contextmanager, nullcontext
+from contextvars import copy_context
 from functools import lru_cache, wraps
 from pathlib import Path
 from typing import Annotated, Any, Literal
@@ -42,6 +43,7 @@ from embedding_utils import (
 )
 
 import memory_domain
+from write_ahead_log import artifact_path as wal_artifact_path, current_write, durable_remove, write_file
 from memory_store import (
     ALL_MEMORY_VIEW,
     DETAIL_COLUMNS_BY_MEMORY_KIND,
@@ -241,6 +243,7 @@ def load_project_config() -> dict[str, Any]:
         "server_name": server_name,
         "ai_memory_dir": ai_memory_dir,
         "data_dir": data_dir,
+        "wal_dir": resolve_configured_path(paths_config.get("wal_dir") or str(data_dir / "wal")),
         "timeline_path": timeline_path,
         "embeddings_path": embeddings_path,
         "index_path": index_path,
@@ -311,6 +314,7 @@ TIMELINE_PATH = PROJECT_CONFIG["timeline_path"]  # 人类可读的时间线文�
 EMBEDDINGS_PATH = PROJECT_CONFIG["embeddings_path"]  # 已计算向量的本地缓存矩阵文件。
 INDEX_PATH = PROJECT_CONFIG["index_path"]  # FAISS 向量索引文件。
 META_PATH = PROJECT_CONFIG["meta_path"]  # 向量行号到记录 id 的映射文件。
+WAL_DIR = PROJECT_CONFIG["wal_dir"]
 REBUILD_STATE_PATH = DATA_DIR / "rebuild_state.json"  # 后台全量重建状态文件。
 WRITE_LOCK_PATH = DATA_DIR / ".memory-rag-write.lock"  # 跨 stdio 进程串行化主数据和索引写入。
 EMBED_MODEL_PATH = PROJECT_CONFIG["embed_model_path"]  # YAML 配置中的本地嵌入模型目录。
@@ -1933,24 +1937,8 @@ def write_text_atomic(path: Path, text: str) -> None:
     from app_security import require_managed_runtime
     require_managed_runtime(PROJECT_CONFIG)
     ensure_memory_dir()
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp_path = path.with_suffix(path.suffix + ".tmp")
-    tmp_path.write_text(text, encoding="utf-8")
+    write_file(path, lambda destination: destination.write_text(text, encoding="utf-8"))
 
-    last_error: PermissionError | None = None
-    for _ in range(5):
-        try:
-            os.replace(tmp_path, path)
-            return
-        except PermissionError as exc:
-            last_error = exc
-            time.sleep(0.2)
-
-    path.write_text(text, encoding="utf-8")
-    if tmp_path.exists():
-        tmp_path.unlink()
-    if last_error is not None:
-        return
 
 
 # 以原子方式写 JSON，保证结构化数据一致性。
@@ -2153,34 +2141,40 @@ def run_background_full_rebuild(
     index_refresh_reason: str = "cache_unavailable",
     missing_entry_count: int = 0,
 ) -> None:
-    try:
-        rebuild_stats = rebuild_vector_index(model_path=model_path)
-        write_rebuild_state(
-            build_rebuild_state_snapshot(
-                state="idle",
-                mode=BACKGROUND_REBUILD_MODE,
-                index_refresh_reason=index_refresh_reason,
-                started_at=started_at,
-                finished_at=now_iso(),
-                target_entry_count=int(rebuild_stats.get("count") or target_entry_count),
-                missing_entry_count=missing_entry_count,
-                worker_pid=os.getpid(),
+    scope = current_write.get()
+    with cross_process_write_lock(timeout_seconds=180) if scope else nullcontext():
+        try:
+            if scope:
+                scope.coordinator.assert_committed(scope.record)
+                rebuild_stats = rebuild_committed_index(model_path=model_path)
+            else:
+                rebuild_stats = rebuild_vector_index(model_path=model_path)
+            completed = build_rebuild_state_snapshot(
+                state="idle", mode=BACKGROUND_REBUILD_MODE, index_refresh_reason=index_refresh_reason,
+                started_at=started_at, finished_at=now_iso(), target_entry_count=int(rebuild_stats["count"]),
+                missing_entry_count=missing_entry_count, worker_pid=os.getpid(),
             )
-        )
-    except Exception as exc:
-        write_rebuild_state(
-            build_rebuild_state_snapshot(
-                state="failed",
-                mode=BACKGROUND_REBUILD_MODE,
-                index_refresh_reason=index_refresh_reason,
-                started_at=started_at,
-                finished_at=now_iso(),
-                last_error=f"{type(exc).__name__}: {exc}",
-                target_entry_count=target_entry_count,
-                missing_entry_count=missing_entry_count,
-                worker_pid=os.getpid(),
+            if scope:
+                scope.coordinator.finish(scope.record, completed)
+            else:
+                write_rebuild_state(completed)
+        except Exception as exc:
+            if scope and scope.coordinator.state.find_one(
+                    {"_id": "index_integrity", "status": "pending", "token": scope.record["operation_id"]}) is None:
+                return
+            write_rebuild_state(
+                build_rebuild_state_snapshot(
+                    state="failed",
+                    mode=BACKGROUND_REBUILD_MODE,
+                    index_refresh_reason=index_refresh_reason,
+                    started_at=started_at,
+                    finished_at=now_iso(),
+                    last_error=f"{type(exc).__name__}: {exc}",
+                    target_entry_count=target_entry_count,
+                    missing_entry_count=missing_entry_count,
+                    worker_pid=os.getpid(),
+                )
             )
-        )
 
 
 # 启动后台全量重建线程，并立刻返回给前台请求一个“主数据已写入、索引仍在补齐”的结构化提醒。
@@ -2210,8 +2204,9 @@ def launch_background_full_rebuild(
         write_rebuild_state(running_snapshot)
 
         worker = threading.Thread(
-            target=run_background_full_rebuild,
+            target=copy_context().run,
             args=(
+                run_background_full_rebuild,
                 started_at,
                 model_path,
                 target_entry_count,
@@ -2247,26 +2242,11 @@ def write_embeddings_atomic(path: Path, embeddings: np.ndarray) -> None:
     from app_security import require_managed_runtime
     require_managed_runtime(PROJECT_CONFIG)
     ensure_memory_dir()
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp_path = path.with_suffix(path.suffix + ".tmp")
-    with tmp_path.open("wb") as handle:
-        np.save(handle, np.asarray(embeddings, dtype="float32"), allow_pickle=False)
+    def save(destination):
+        with destination.open("wb") as stream:
+            np.save(stream, np.asarray(embeddings, dtype="float32"), allow_pickle=False)
+    write_file(path, save)
 
-    last_error: PermissionError | None = None
-    for _ in range(5):
-        try:
-            os.replace(tmp_path, path)
-            return
-        except PermissionError as exc:
-            last_error = exc
-            time.sleep(0.2)
-
-    with path.open("wb") as handle:
-        np.save(handle, np.asarray(embeddings, dtype="float32"), allow_pickle=False)
-    if tmp_path.exists():
-        tmp_path.unlink()
-    if last_error is not None:
-        return
 
 
 # 对传入的记录做稳定排序（按照 updated_at 字段），便于时间线输出和向量索引保持一致。
@@ -2642,13 +2622,14 @@ def write_vector_meta(
     embedding_model_fingerprint: str,
     dim: int,
 ) -> None:
+    scope = current_write.get()
     meta = {
         "model": model_path,
         "embedding_model_fingerprint": embedding_model_fingerprint,
         "dim": int(dim),
         "normalized": True,
         "retrieval_field_signature": RETRIEVAL_FIELD_SIGNATURE,
-        "field_record_derivation_signature": FIELD_RECORD_DERIVATION_SIGNATURE,
+        "field_record_derivation_signature": scope.record["field_policy"] if scope else FIELD_RECORD_DERIVATION_SIGNATURE,
         "row_to_id": list(entry_ids),
     }
     write_json_atomic(META_PATH, meta)
@@ -2745,8 +2726,7 @@ def rebuild_index_from_embeddings(
     require_managed_runtime(PROJECT_CONFIG)
     if not entry_ids:
         for artifact_path in (EMBEDDINGS_PATH, INDEX_PATH, META_PATH):
-            if artifact_path.exists():
-                artifact_path.unlink()
+            durable_remove(wal_artifact_path(artifact_path))
         return {"count": 0, "dim": 0}
 
     normalized_embeddings = l2_normalize(np.asarray(embeddings, dtype="float32")).astype("float32")
@@ -2759,7 +2739,7 @@ def rebuild_index_from_embeddings(
     write_embeddings_atomic(EMBEDDINGS_PATH, normalized_embeddings)
     index = faiss.IndexFlatIP(dim)
     index.add(normalized_embeddings)
-    faiss.write_index(index, str(INDEX_PATH))
+    write_file(INDEX_PATH, lambda destination: faiss.write_index(index, str(destination)))
     write_vector_meta(entry_ids, model_path, embedding_model_fingerprint, dim)
     return {"count": len(entry_ids), "dim": dim}
 
@@ -2770,7 +2750,9 @@ def regenerate_all_field_records_for_current_policy(
     dialogue_tokenizer: Any | None = None,
 ) -> None:
     store = get_memory_store()
-    with store.transaction() as transaction:
+    scope = current_write.get()
+    transaction_context = scope.coordinator.transaction(scope, []) if scope else store.transaction()
+    with transaction_context as transaction:
         public_entries = store.fetch_all_public_entries(transaction)
         regenerated_field_entries: list[dict[str, Any]] = []
         for public_entry in public_entries:
@@ -2784,6 +2766,44 @@ def regenerate_all_field_records_for_current_policy(
         store.clear_field_records(transaction)
         if regenerated_field_entries:
             upsert_field_record_rows(regenerated_field_entries, connection=transaction)
+
+
+def rebuild_committed_index(embedder: Any | None = None, model_path: str | None = None) -> dict[str, Any]:
+    """Build the vector files from the committed records, including their existing field records."""
+    resolved_model_path = model_path or resolve_embed_model_path()
+    current_embedding_model_fingerprint = build_embedding_model_fingerprint(resolved_model_path)
+    ordered_entry_ids: list[str] = []
+    embedding_batches: list[np.ndarray] = []
+    resolved_embedder = embedder
+    try:
+        for entry_batch in iter_index_entries_in_batches():
+            indexable_payloads = build_indexable_entry_payloads(entry_batch)
+            if not indexable_payloads:
+                continue
+            if resolved_embedder is None:
+                resolved_embedder = get_embedder(resolved_model_path, resolve_embed_device())
+            ordered_entry_ids.extend([entry_id for entry_id, _, _ in indexable_payloads])
+            batch_embeddings = encode_texts(
+                [retrieval_text for _, _, retrieval_text in indexable_payloads],
+                resolved_embedder,
+            )
+            embedding_batches.append(batch_embeddings)
+    finally:
+        release_cuda_cache()
+    if not ordered_entry_ids:
+        return rebuild_index_from_embeddings(
+            [],
+            np.empty((0, 0), dtype="float32"),
+            resolved_model_path,
+            current_embedding_model_fingerprint
+        )
+    rebuilt_embeddings = np.vstack(embedding_batches).astype("float32")
+    return rebuild_index_from_embeddings(
+        ordered_entry_ids,
+        rebuilt_embeddings,
+        resolved_model_path,
+        current_embedding_model_fingerprint
+    )
 
 
 # 首次建库和缓存自愈
@@ -2801,38 +2821,7 @@ def rebuild_vector_index(
             resolved_model_path,
             dialogue_tokenizer=dialogue_tokenizer,
         )
-        ordered_entry_ids: list[str] = []
-        embedding_batches: list[np.ndarray] = []
-        resolved_embedder = embedder
-        try:
-            for entry_batch in iter_index_entries_in_batches():
-                indexable_payloads = build_indexable_entry_payloads(entry_batch)
-                if not indexable_payloads:
-                    continue
-                if resolved_embedder is None:
-                    resolved_embedder = get_embedder(resolved_model_path, resolve_embed_device())
-                ordered_entry_ids.extend([entry_id for entry_id, _, _ in indexable_payloads])
-                batch_embeddings = encode_texts(
-                    [retrieval_text for _, _, retrieval_text in indexable_payloads],
-                    resolved_embedder,
-                )
-                embedding_batches.append(batch_embeddings)
-        finally:
-            release_cuda_cache()
-        if not ordered_entry_ids:
-            return rebuild_index_from_embeddings(
-                [],
-                np.empty((0, 0), dtype="float32"),
-                resolved_model_path,
-                current_embedding_model_fingerprint
-            )
-        rebuilt_embeddings = np.vstack(embedding_batches).astype("float32")
-        return rebuild_index_from_embeddings(
-            ordered_entry_ids,
-            rebuilt_embeddings,
-            resolved_model_path,
-            current_embedding_model_fingerprint
-        )
+        return rebuild_committed_index(embedder=embedder, model_path=resolved_model_path)
     if not entries:
         return rebuild_index_from_embeddings(
             [],
@@ -2916,7 +2905,11 @@ def update_store_and_rebuild(
     updated_field_record_entries_for_vector: list[dict[str, Any]] = []
 
     # 先把本次主数据变化精确落到 SQLite，再同步受影响主记忆家族的 field_record。
-    with get_memory_store().transaction() as connection:
+    scope = current_write.get()
+    store = get_memory_store()
+    affected_ids = deleted_id_set | {entry["id"] for entry in (normalized_appended_entry, normalized_updated_entry) if entry}
+    transaction = scope.coordinator.transaction(scope, affected_ids) if scope else store.transaction()
+    with transaction as connection:
         if deleted_id_set:
             delete_store_entries_by_ids(list(deleted_id_set), connection=connection)
             delete_field_records_by_source_ids(list(deleted_source_ids_for_field_cleanup), connection=connection)
@@ -3000,7 +2993,7 @@ def update_store_and_rebuild(
     current_entry_id_set = set(current_entry_ids)
     public_timeline_entries = fetch_public_timeline_summary_entries(limit=3)
 
-    # 写盘：主数据已经先落 SQLite；这里同步重写人类可读时间线。
+    # 业务事务已经提交。受 WAL 协调的写操作先生成临时时间线，最后与向量文件一起发布。
     write_text_atomic(TIMELINE_PATH, build_timeline_markdown_from_batches(iter_public_entries_for_timeline()))
     current_embedding_model_fingerprint = build_embedding_model_fingerprint(resolved_model_path)
 
@@ -3013,14 +3006,12 @@ def update_store_and_rebuild(
             resolved_model_path,
             current_embedding_model_fingerprint
         )
-        write_rebuild_state(
-            build_rebuild_state_snapshot(
-                state="idle",
-                finished_at=now_iso(),
-                target_entry_count=0,
-                worker_pid=os.getpid(),
+        if scope is None:
+            write_rebuild_state(
+                build_rebuild_state_snapshot(
+                    state="idle", finished_at=now_iso(), target_entry_count=0, worker_pid=os.getpid(),
+                )
             )
-        )
     else:  
         # 非空，先 load_reusable_embedding_cache() 尝试读取现有可复用的 embedding 缓存
         # 该函数为双返回值，所以 cached_embedding_state 命中时，里面同时包含：
@@ -3240,7 +3231,7 @@ def update_store_and_rebuild(
             )
             rebuild_stats = load_current_index_stats()
 
-        if background_rebuild_notice is None:
+        if background_rebuild_notice is None and scope is None:
             write_rebuild_state(
                 build_rebuild_state_snapshot(
                     state="idle",
@@ -3253,6 +3244,8 @@ def update_store_and_rebuild(
     # 最后返回给 save_record / delete_records_by_ids 一个简短摘要，
     # 让上层函数知道：当前整库一共有多少条、时间线前几项是什么、索引维度和条数是多少。
     # 这里不返回完整主数据，而只返回上层真正关心的结果摘要。
+    if scope and background_rebuild_notice is None:
+        scope.coordinator.finish(scope.record)
     timeline_summary = [f"{entry['updated_at']} | {entry['title']}" for entry in public_timeline_entries]
     resolved_return_entries: list[dict[str, Any]] = []
     if normalized_appended_entry is not None or normalized_updated_entry is not None:
