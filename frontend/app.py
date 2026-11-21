@@ -5,7 +5,7 @@ from functools import partial
 from pathlib import Path
 from urllib.parse import quote
 
-from nicegui import ui
+from nicegui import app, ui
 
 from .client import ApiError, MemoryClient
 
@@ -479,12 +479,17 @@ class Editor:
                 self.cancel.enable()
 
 
+@app.get("/health")
+def health():
+    return {"status": "ok", "service": "memory-rag-frontend"}
+
+
 @ui.page("/")
 def workspace_page(record: str | None = None):
     ui.colors(primary="#2859c5")
     Workspace(record).mount()
 
 
-def start(host="127.0.0.1", port=18762):
-    ui.run(host=host, port=port, title="长期记忆", language="zh-CN", reload=False, show=False,
+def start(host="127.0.0.1", port=18762, show=False):
+    ui.run(host=host, port=port, title="长期记忆", language="zh-CN", reload=False, show=show,
            dark=False, fastapi_docs=False)

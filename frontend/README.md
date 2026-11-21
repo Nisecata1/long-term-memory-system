@@ -15,11 +15,13 @@ python -m venv frontend/.venv
 # 后端终端
 .\run.ps1 start
 
-# 网页终端
+# 网页端（Windows 可直接双击 frontend\run.bat 启动并自动打开浏览器）
+.\frontend\run.bat
+# 或使用 PowerShell 参数脚本
 .\frontend\run.ps1
 ```
 
-浏览器打开 `http://127.0.0.1:18762`。后端使用当前 MongoDB 配置与本地 embedding 模型，启动准备见根目录 README。
+双击 `frontend\run.bat` 会保留控制台窗口运行网页服务并自动打开浏览器访问 `http://127.0.0.1:18762`；若前端端口已在运行，则直接打开浏览器页面。关闭控制台窗口或按 `Ctrl+C` 可停止前端服务。后端使用当前 MongoDB 配置与本地 embedding 模型，启动准备见根目录 README。
 
 也可以用独立的入口指定服务地址。
 
