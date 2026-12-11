@@ -25,10 +25,7 @@ embedding:
   device: cuda
 memory:
   kind_values:
-  - project_record
-  - chat_event
-  - fact
-  - project_registry
+  - conversation
   - field_record
 summary:
   tag_fallback_limit: 6
@@ -39,8 +36,8 @@ search:
   message_score_gap: 0.2
   message_top_k: 3
 retrieval:
-  chat_event_chunk_max_tokens: 1024
-  chat_event_chunk_overlap_tokens: 128
+  conversation_chunk_max_tokens: 1024
+  conversation_chunk_overlap_tokens: 128
   field_candidates:
   - title
   - short_summary
@@ -70,8 +67,6 @@ results:
   - created_at
   - title
   - short_summary
-  - overview_summary
-  - project_id
   - tags
   - reference_doc_path
 application:

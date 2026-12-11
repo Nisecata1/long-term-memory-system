@@ -106,12 +106,12 @@ class DialogueContextTests(unittest.TestCase):
         self.assertEqual((defaults["message_score_gap"], defaults["return_message_num"], defaults["message_top_k"]), (0.2, 10, 3))
         self.assertEqual((changed["message_score_gap"], changed["return_message_num"], changed["message_top_k"]), (0.05, 3, 5))
         self.assertNotIn("max_total_messages", changed)
-        for key in ("retrieval_field_candidates", "chat_event_chunk_max_tokens", "chat_event_chunk_overlap_tokens"):
+        for key in ("retrieval_field_candidates", "conversation_chunk_max_tokens", "conversation_chunk_overlap_tokens"):
             self.assertEqual(defaults[key], changed[key])
         for loaded in (defaults, changed):
             self.assertEqual("|".join(loaded["retrieval_field_candidates"]), utils.RETRIEVAL_FIELD_SIGNATURE)
             self.assertEqual(
-                f"chat_dialogue_v1|roles=user,assistant|chunk_max={loaded['chat_event_chunk_max_tokens']}|chunk_overlap={loaded['chat_event_chunk_overlap_tokens']}",
+                f"chat_dialogue_v1|roles=user,assistant|chunk_max={loaded['conversation_chunk_max_tokens']}|chunk_overlap={loaded['conversation_chunk_overlap_tokens']}",
                 utils.FIELD_RECORD_DERIVATION_SIGNATURE,
             )
 
@@ -245,9 +245,9 @@ class DialogueDetailIntegrationTests(unittest.TestCase):
         self.raw = dialogue(80)
         times = {"created_at": "2026-01-01T00:00:00", "updated_at": "2026-01-01T00:00:00"}
         self.entries = [
-            {"id": "eventMemId-a", **times, **utils.build_payload(memory_kind="chat_event", title="a", short_summary="a", raw_dialogue=self.raw)},
-            {"id": "eventMemId-b", **times, **utils.build_payload(memory_kind="chat_event", title="b", short_summary="b", raw_dialogue=dialogue(80))},
-            {"id": "factMemId-a", **times, **utils.build_payload(memory_kind="fact", title="fact", short_summary="fact", detailed_summary="full fact")},
+            {"id": "eventMemId-a", **times, **utils.build_payload(memory_kind="conversation", title="a", short_summary="a", raw_dialogue=self.raw)},
+            {"id": "eventMemId-b", **times, **utils.build_payload(memory_kind="conversation", title="b", short_summary="b", raw_dialogue=dialogue(80))},
+            {"id": "convMemId-c", **times, **utils.build_payload(memory_kind="conversation", title="short conv", short_summary="short summary", raw_dialogue=dialogue(2))},
         ]
         with closing(sqlite3.connect(utils.SQLITE_PATH)) as connection:
             connection.row_factory = sqlite3.Row
@@ -256,14 +256,14 @@ class DialogueDetailIntegrationTests(unittest.TestCase):
             connection.commit()
 
     def test_detail_grouping_full_override_and_ssot_unchanged(self) -> None:
-        ids = ["eventMemId-b", "factMemId-a", "eventMemId-a", "missing-id"]
+        ids = ["eventMemId-b", "convMemId-c", "eventMemId-a", "missing-id"]
         result = server.get_details_by_ids(ids, {"eventMemId-a": ["msg-20"], "eventMemId-b": ["msg-60"]})
         self.assertEqual(result["missing_ids"], ["missing-id"])
         self.assertEqual([entry["id"] for entry in result["records"]], ids[:-1])
         self.assertEqual(returned_ids(result["records"][0]["raw_dialogue"]), [f"msg-{i}" for i in range(50, 71)])
         self.assertEqual(returned_ids(result["records"][2]["raw_dialogue"]), [f"msg-{i}" for i in range(10, 31)])
         full = server.get_details_by_ids(ids, {"unrequested": ["gone"]}, full_dialogue=True)
-        self.assertEqual(full["records"][1], result["records"][1])
+        self.assertEqual(full["records"][1]["raw_dialogue"], dialogue(2))
         self.assertEqual(full["records"][2]["raw_dialogue"], self.raw)
         preview = server.get_details_by_ids(["eventMemId-a"])["records"][0]["raw_dialogue"]
         self.assertEqual(returned_ids(preview), [f"msg-{i}" for i in range(59, 80)])
@@ -369,21 +369,22 @@ class DialogueDetailIntegrationTests(unittest.TestCase):
             for extra, expected in (({}, 3), ({"message_top_k": None}, 3), ({"message_top_k": 1}, 1), ({"message_top_k": 5}, 5)):
                 result = server.search(query="query", top_k=3, **extra)
                 self.assertEqual(result["message_top_k"], expected)
-                chats = [entry for entry in result["results"] if entry["memory_kind"] == "chat_event"]
-                self.assertEqual(len(chats), 2)
-                for entry in chats:
+                chats = [entry for entry in result["results"] if entry["memory_kind"] == "conversation"]
+                self.assertEqual(len(chats), 3)
+                for entry in chats[:2]:
                     self.assertEqual(entry["matched_message_ids"], [f"msg-{i * 11}" for i in range(expected)])
                     self.assertEqual(entry["matched_message_ids"], [item["message_id"] for item in entry["matched_messages"]])
                     self.assertTrue(all(type(item["score"]) is float for item in entry["matched_messages"]))
+                self.assertEqual(chats[2]["matched_message_ids"], [])
             search_request = request_model(server.search)
             for invalid in (True, False, "3", 3.0, 0, -1):
                 with self.subTest(invalid=invalid), self.assertRaises(ValidationError, msg=f"accepted invalid message_top_k: {invalid!r}"):
                     search_request.model_validate({"query": "query", "message_top_k": invalid})
 
     def test_search_passes_ranked_message_anchors_without_changing_parent_rank(self) -> None:
-        parents = [*self.entries[:2], {**self.entries[0], "id": "eventMemId-no-messages"}, self.entries[2]]
+        parents = [*self.entries[:2], {**self.entries[0], "id": "eventMemId-no-messages"}]
         direct = [*parents]
-        scores = [0.99, 0.95, 0.9, 0.85]
+        scores = [0.99, 0.95, 0.9]
         for parent, message_id, index, score, chunk in (
             (parents[0], "msg-20", 20, 0.80, 0),
             (parents[0], "msg-20", 20, 0.79, 1),
@@ -418,8 +419,8 @@ class DialogueDetailIntegrationTests(unittest.TestCase):
             stack.enter_context(patch.object(server.faiss, "read_index", return_value=FakeIndex()))
             stack.enter_context(patch.object(server, "fetch_search_entries_by_ids", return_value=direct))
             stack.enter_context(patch.object(server, "fetch_search_parents_by_ids", return_value=parents))
-            results = server.search_records("query", top_k=4, embedder=object(), model_path="test")
-            limited = server.search_records("query", top_k=4, message_top_k=1, embedder=object(), model_path="test")
+            results = server.search_records("query", top_k=3, embedder=object(), model_path="test")
+            limited = server.search_records("query", top_k=3, message_top_k=1, embedder=object(), model_path="test")
             top_two = server.search_records("query", top_k=2, embedder=object(), model_path="test")
         self.assertEqual([result["id"] for result in results], [entry["id"] for entry in parents])
         self.assertAlmostEqual(results[0]["score"], 0.99)
@@ -428,11 +429,9 @@ class DialogueDetailIntegrationTests(unittest.TestCase):
         self.assertEqual(results[1]["matched_message_ids"], ["msg-50", "msg-61"])
         self.assertEqual(results[2]["matched_message_ids"], [])
         self.assertEqual(results[2]["matched_messages"], [])
-        self.assertNotIn("matched_messages", results[3])
-        self.assertNotIn("matched_message_ids", results[3])
         self.assertEqual([item["id"] for item in top_two], [parent["id"] for parent in parents[:2]])
         self.assertEqual(limited[0]["matched_message_ids"], ["msg-10"])
-        for expected, result in zip(scores[:4], results):
+        for expected, result in zip(scores[:3], results):
             self.assertAlmostEqual(result["score"], expected)
         for result, changed_limit in zip(results, limited):
             self.assertEqual({key: value for key, value in result.items() if key not in ("matched_messages", "matched_message_ids")}, {key: value for key, value in changed_limit.items() if key not in ("matched_messages", "matched_message_ids")})

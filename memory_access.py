@@ -56,7 +56,7 @@ def read_details(
         if entry is None:
             missing_ids.append(record_id)
             continue
-        if entry.get("memory_kind") == "chat_event" and not full_dialogue:
+        if entry.get("memory_kind") == "conversation" and not full_dialogue:
             entry = {
                 **entry,
                 "raw_dialogue": build_context(entry.get("raw_dialogue"), anchors_by_id.get(record_id)),

@@ -57,18 +57,20 @@ class HTTPAPITests(unittest.TestCase):
         self.wait_for_index()
         return response.json()
 
-    def fact(self, title="HTTP 中文事实"):
-        return self.write("facts", {"title": title, "short_summary": "测试摘要", "detailed_summary": "完整内容",
-                                    "tags": ["HTTP", "中文"]})["id"]
+    def conversation(self, title="HTTP 中文会话"):
+        return self.write("conversations", {
+            "title": title,
+            "short_summary": "测试摘要",
+            "raw_dialogue": {"schema_version": 1, "messages": [{"role": "assistant", "content": "完整内容"}]},
+            "tags": ["HTTP", "中文"],
+        })["id"]
 
-    def test_four_kinds_crud_pagination_and_project_guard(self):
-        fact_id = self.fact("Literal [x].")
-        project = self.write("projects", {"title": "HTTP 项目", "overview_summary": "项目概述"})["id"]
-        child = self.write(f"projects/{project}/records", {"title": "项目经验", "short_summary": "摘要",
-            "detailed_summary": "经过", "problem_background": "背景", "analysis": "分析",
-            "action_steps": "步骤", "validation_result": "验证"})["id"]
+    def test_conversation_crud_pagination_and_literal_filter(self):
+        first_id = self.conversation("Literal [x].")
+        second_id = self.conversation("常规标题 A")
+        third_id = self.conversation("常规标题 B")
         raw = self.fixture.chat(4)["raw_dialogue"]
-        chat = self.write("chat-events", {"title": "HTTP 会话", "short_summary": "摘要", "raw_dialogue": raw})["id"]
+        chat = self.write("conversations", {"title": "HTTP 会话", "short_summary": "摘要", "raw_dialogue": raw})["id"]
         result = self.client.get("/api/v1/memories", params={"page_size": 2}).json()
         self.assertEqual(result["total"], 4)
         self.assertEqual(len(result["items"]), 2)
@@ -76,11 +78,9 @@ class HTTPAPITests(unittest.TestCase):
         self.assertEqual(len({row["id"] for row in result["items"] + second["items"]}), 4)
         self.assertTrue(all("raw_dialogue" not in row for row in result["items"] + second["items"]))
         matched = self.client.get("/api/v1/memories", params={"keyword": "[x]."}).json()
-        self.assertEqual([row["id"] for row in matched["items"]], [fact_id])
-        children = self.client.get("/api/v1/memories", params={"project_id": project}).json()
-        self.assertEqual([row["id"] for row in children["items"]], [child])
-        forbidden = self.client.delete("/api/v1/memories/" + project)
-        self.assertEqual(forbidden.status_code, 400)
+        self.assertEqual([row["id"] for row in matched["items"]], [first_id])
+        filtered_kind = self.client.get("/api/v1/memories", params={"kind": "conversation"}).json()
+        self.assertEqual(filtered_kind["total"], 4)
         full = self.client.get(f"/api/v1/memories/{chat}?full_dialogue=true").json()
         self.assertEqual(full["record"]["raw_dialogue"], raw)
         self.assertEqual(len(full["record_hash"]), 64)
@@ -88,13 +88,13 @@ class HTTPAPITests(unittest.TestCase):
                                    "expected_record_hash": full["record_hash"]})
         self.assertEqual(changed.status_code, 200, changed.text)
         self.assertEqual(self.client.get(f"/api/v1/memories/{chat}?full_dialogue=true").json()["record"]["raw_dialogue"], raw)
-        for record_id in (child, project, chat, fact_id):
+        for record_id in (third_id, second_id, chat, first_id):
             self.assertEqual(self.client.delete("/api/v1/memories/" + record_id).status_code, 200)
         self.assertEqual(self.client.get("/api/v1/memories").json()["total"], 0)
 
     def test_same_second_stale_edit_is_rejected_and_preserves_vectors(self):
         with patch.object(service, "now_iso", return_value="2026-11-12T12:00:00"):
-            record_id = self.fact()
+            record_id = self.conversation()
             snapshot = self.client.get(f"/api/v1/memories/{record_id}?full_dialogue=true").json()
             first = self.client.patch("/api/v1/memories/" + record_id, json={"changes": {"title": "另一个客户端"},
                                       "expected_record_hash": snapshot["record_hash"]})
@@ -109,7 +109,7 @@ class HTTPAPITests(unittest.TestCase):
 
     def test_context_full_and_message_edits_preserve_metadata(self):
         raw = self.fixture.chat(80)["raw_dialogue"]
-        record_id = self.write("chat-events", {"title": "窗口测试", "short_summary": "摘要", "raw_dialogue": raw})["id"]
+        record_id = self.write("conversations", {"title": "窗口测试", "short_summary": "摘要", "raw_dialogue": raw})["id"]
         context = self.client.get("/api/v1/memories/" + record_id, params={"message_ids": "m-30"}).json()
         self.assertIsNone(context["record_hash"])
         window = context["record"]["raw_dialogue"]
@@ -161,14 +161,11 @@ class HTTPAPITests(unittest.TestCase):
         raw = copy.deepcopy(self.fixture.chat(30)["raw_dialogue"])
         for idx, msg in enumerate(raw["messages"]):
             msg["content"] = "检索锚点消息" if idx in (0, 12, 24) else f"无关占位内容-{idx}"
-        chat_id = self.write("chat-events", {"title": "检索测试会话", "short_summary": "摘要", "raw_dialogue": raw})["id"]
-        self.assertEqual(self.fixture.store.db.chat_events.find_one({"_id": chat_id})["session_id"], "original-session")
-        fact_id = self.fact("HTTP 检索事实")
-        project_id = self.write("projects", {"title": "HTTP 检索项目", "overview_summary": "项目概述"})["id"]
-        child_id = self.write(f"projects/{project_id}/records", {"title": "检索经验", "short_summary": "摘要",
-            "detailed_summary": "经过", "problem_background": "背景", "analysis": "分析",
-            "action_steps": "步骤", "validation_result": "验证"})["id"]
-        self.assertEqual(self.client.get("/health").json()["record_count"], 4)
+        chat_id = self.write("conversations", {"title": "检索测试会话", "short_summary": "摘要", "raw_dialogue": raw})["id"]
+        self.assertEqual(self.fixture.store.db.conversations.find_one({"_id": chat_id})["session_id"], "original-session")
+        conv_id_2 = self.conversation("HTTP 检索事实")
+        conv_id_3 = self.conversation("HTTP 检索项目")
+        self.assertEqual(self.client.get("/health").json()["record_count"], 3)
 
         default_search = self.client.post("/api/v1/search", json={"query": "user: 检索锚点消息", "top_k": 5})
         self.assertEqual(default_search.status_code, 200, default_search.text)
@@ -186,32 +183,27 @@ class HTTPAPITests(unittest.TestCase):
 
         anchor_id = one_hit["matched_message_ids"][0]
         details = self.client.post("/api/v1/memories/details", json={
-            "ids": [chat_id, fact_id, "missing-id"],
+            "ids": [chat_id, conv_id_2, "missing-id"],
             "matched_message_ids": {chat_id: [anchor_id]},
         })
         self.assertEqual(details.status_code, 200, details.text)
         details_data = details.json()
         self.assertEqual(details_data["missing_ids"], ["missing-id"])
-        self.assertEqual([row["id"] for row in details_data["records"]], [chat_id, fact_id])
+        self.assertEqual([row["id"] for row in details_data["records"]], [chat_id, conv_id_2])
         self.assertEqual(details_data["records"][0]["raw_dialogue"]["context"]["anchor_message_ids"], [anchor_id])
         full_details = self.client.post("/api/v1/memories/details", json={"ids": [chat_id], "full_dialogue": True}).json()
         self.assertEqual(full_details["records"][0]["raw_dialogue"], raw)
 
-        for guarded_ids in ([project_id, fact_id], [child_id, project_id]):
-            blocked_batch = self.client.post("/api/v1/memories/batch-delete", json={"ids": guarded_ids})
-            self.assertEqual(blocked_batch.status_code, 400)
-        self.assertEqual(self.client.get("/health").json()["record_count"], 4)
-
         deleted_batch = self.client.post("/api/v1/memories/batch-delete", json={
-            "ids": [child_id, fact_id, chat_id, "missing-id"],
+            "ids": [conv_id_2, chat_id, "missing-id"],
         })
         self.assertEqual(deleted_batch.status_code, 200, deleted_batch.text)
         self.wait_for_index()
-        self.assertEqual(deleted_batch.json()["deleted_count"], 3)
+        self.assertEqual(deleted_batch.json()["deleted_count"], 2)
         self.assertEqual(deleted_batch.json()["missing_ids"], ["missing-id"])
         self.assertEqual(self.client.get("/health").json()["record_count"], 1)
-        deleted_project = self.client.post("/api/v1/memories/batch-delete", json={"ids": [project_id]})
-        self.assertEqual(deleted_project.status_code, 200, deleted_project.text)
+        deleted_last = self.client.post("/api/v1/memories/batch-delete", json={"ids": [conv_id_3]})
+        self.assertEqual(deleted_last.status_code, 200, deleted_last.text)
         self.wait_for_index()
         self.assertEqual(self.client.get("/health").json()["record_count"], 0)
 
@@ -222,7 +214,7 @@ class HTTPAPITests(unittest.TestCase):
         def create_chat(idx):
             with TestClient(self.app) as worker_client:
                 write_barrier.wait(timeout=10)
-                return worker_client.post("/api/v1/chat-events", json={
+                return worker_client.post("/api/v1/conversations", json={
                     "title": f"并发会话-{idx}", "short_summary": "并发摘要", "raw_dialogue": copy.deepcopy(raw),
                 })
 
@@ -237,8 +229,8 @@ class HTTPAPITests(unittest.TestCase):
         self.assertGreaterEqual(len(created_ids), 1)
         self.assertEqual(len(set(created_ids)), len(created_ids))
         self.assertEqual(self.client.get("/api/v1/memories").json()["total"], len(created_ids))
-        self.assertEqual(self.fixture.store.db.chat_events.count_documents({"session_id": "original-session"}), len(created_ids))
-        recovered_id = self.write("chat-events", {"title": "恢复后写入", "short_summary": "摘要", "raw_dialogue": raw})["id"]
+        self.assertEqual(self.fixture.store.db.conversations.count_documents({"session_id": "original-session"}), len(created_ids))
+        recovered_id = self.write("conversations", {"title": "恢复后写入", "short_summary": "摘要", "raw_dialogue": raw})["id"]
         self.assertEqual(self.client.get("/api/v1/memories").json()["total"], len(created_ids) + 1)
 
         target_id = recovered_id
@@ -266,7 +258,7 @@ class HTTPAPITests(unittest.TestCase):
         schema = self.client.get("/openapi.json").json()
         self.assertIn("/api/v1/memories/{record_id}", schema["paths"])
         definitions = json.loads((Path(service.__file__).parent / "mcp/tools.json").read_text(encoding="utf-8"))
-        self.assertEqual(len(definitions), 8)
+        self.assertEqual(len(definitions), 5)
         for definition in definitions:
             actual = request_model(getattr(service, definition["name"])).model_json_schema()
             self.assertEqual(set(actual["properties"]), set(definition["inputSchema"]["properties"]))

@@ -18,7 +18,7 @@ from write_ahead_log import (
     WriteAheadLog, current_write, durable_remove, durable_replace, file_hash, stage_path, writing,
 )
 
-WRITE_TOOLS = {'save_fact', 'save_chatEvent', 'create_project', 'save_project', 'update', 'delete_by_ids'}
+WRITE_TOOLS = {'save_conversation', 'update', 'delete_by_ids'}
 FILE_OPERATIONS = {'repair-index', 'refresh-timeline'}
 CHECKPOINT = {'_id': 'index_integrity'}
 TIMELINE = 'timeline.md'
@@ -69,21 +69,22 @@ class IndexCoordinator:
     def _hashes(self):
         return {name: file_hash(path) for name, path in self.paths.items()}
 
-    def _validate_layout(self, ids=None):
+    def _validate_layout(self, ids=None, *, paths=None):
         import faiss
         import numpy as np
 
+        paths = self.paths if paths is None else paths
         if ids is None:
             ids = self.store.fetch_ordered_store_entry_ids()
         if not ids:
-            if any(path.exists() for name, path in self.paths.items() if name != TIMELINE):
+            if any(path.exists() for name, path in paths.items() if name != TIMELINE):
                 raise RuntimeError('An empty index must have no vector files')
             return
-        meta = json.loads(self.utils.META_PATH.read_bytes())
+        meta = json.loads(paths['meta_NpyRow-to-id.json'].read_bytes())
         if meta.get('row_to_id') != ids:
             raise RuntimeError('Database and vector row mapping differ')
-        matrix = np.load(self.utils.EMBEDDINGS_PATH, mmap_mode='r', allow_pickle=False)
-        index = faiss.read_index(str(self.utils.INDEX_PATH))
+        matrix = np.load(paths['memory_embeddings.npy'], mmap_mode='r', allow_pickle=False)
+        index = faiss.read_index(str(paths['memory.faiss']))
         if (matrix.ndim != 2 or matrix.shape != (len(ids), index.d)
                 or index.ntotal != len(ids) or meta.get('dim') != index.d):
             raise RuntimeError('Vector matrix, FAISS and record counts do not agree')

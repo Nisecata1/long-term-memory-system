@@ -278,7 +278,7 @@ class CrossProcessWriteTests(unittest.TestCase):
         return {
             "title": f"Concurrent {marker}",
             "short_summary": f"Concurrent save {marker}",
-            "detailed_summary": f"Independent stdio worker wrote {marker}.",
+            "raw_dialogue": {"schema_version": 1, "messages": [{"role": "user", "content": f"Independent stdio worker wrote {marker}."}]},
             "tags": ["concurrency-test", marker],
         }
 
@@ -289,7 +289,7 @@ class CrossProcessWriteTests(unittest.TestCase):
         for size in (2, 4, 8):
             batches = [
                 [
-                    ("save_fact", self._save_arguments(round_index, worker_index))
+                    ("save_conversation", self._save_arguments(round_index, worker_index))
                     for worker_index in range(size)
                 ]
                 for round_index in range(rounds)
@@ -313,8 +313,8 @@ class CrossProcessWriteTests(unittest.TestCase):
             expected_summaries.add(summary)
             batches.append(
                 [
-                    ("update", {"id": "fact-concurrency-seed", "changes": {"title": title}}),
-                    ("update", {"id": "fact-concurrency-seed", "changes": {"short_summary": summary}}),
+                    ("update", {"id": "conv-concurrency-seed", "changes": {"title": title}}),
+                    ("update", {"id": "conv-concurrency-seed", "changes": {"short_summary": summary}}),
                 ]
             )
         results = self._run_batches(2, batches)
@@ -322,12 +322,12 @@ class CrossProcessWriteTests(unittest.TestCase):
         self.assertFalse(errors, errors[:3])
 
         inspected = self._inspect()
-        self.assertIn("fact-concurrency-seed", inspected["ids"])
+        self.assertIn("conv-concurrency-seed", inspected["ids"])
         self._assert_index_consistent()
 
         async def read_detail() -> dict[str, Any]:
             async with StdioSessionPool(self.root, 1) as pool:
-                return await pool.call(0, "get_details_by_ids", {"ids": ["fact-concurrency-seed"]})
+                return await pool.call(0, "get_details_by_ids", {"ids": ["conv-concurrency-seed"]})
 
         detail_result = asyncio.run(read_detail())
         record = detail_result["records"][0]
@@ -344,8 +344,8 @@ class CrossProcessWriteTests(unittest.TestCase):
             expected_titles.update((first_title, second_title))
             batches.append(
                 [
-                    ("update", {"id": "fact-concurrency-seed", "changes": {"title": first_title}}),
-                    ("update", {"id": "fact-concurrency-seed", "changes": {"title": second_title}}),
+                    ("update", {"id": "conv-concurrency-seed", "changes": {"title": first_title}}),
+                    ("update", {"id": "conv-concurrency-seed", "changes": {"title": second_title}}),
                 ]
             )
         results = self._run_batches(2, batches)
@@ -354,7 +354,7 @@ class CrossProcessWriteTests(unittest.TestCase):
 
         async def read_detail() -> dict[str, Any]:
             async with StdioSessionPool(self.root, 1) as pool:
-                return await pool.call(0, "get_details_by_ids", {"ids": ["fact-concurrency-seed"]})
+                return await pool.call(0, "get_details_by_ids", {"ids": ["conv-concurrency-seed"]})
 
         detail_result = asyncio.run(read_detail())
         self.assertEqual(detail_result["missing_ids"], [])
@@ -368,7 +368,7 @@ class CrossProcessWriteTests(unittest.TestCase):
         for round_index in range(rounds):
             victim_result = self._run_batches(
                 1,
-                [[("save_fact", self._save_arguments(round_index, 99))]],
+                [[("save_conversation", self._save_arguments(round_index, 99))]],
             )[0]
             self.assertNotIn("_error", victim_result, victim_result)
             victim_id = victim_result["id"]
@@ -377,8 +377,8 @@ class CrossProcessWriteTests(unittest.TestCase):
                 self._run_batches(
                     3,
                     [[
-                        ("save_fact", self._save_arguments(round_index, 100)),
-                        ("update", {"id": "fact-concurrency-seed", "changes": {"title": f"cross-update-{round_index}"}}),
+                        ("save_conversation", self._save_arguments(round_index, 100)),
+                        ("update", {"id": "conv-concurrency-seed", "changes": {"title": f"cross-update-{round_index}"}}),
                         ("delete_by_ids", {"ids": [victim_id]}),
                     ]],
                 )
@@ -412,7 +412,7 @@ class CrossProcessWriteTests(unittest.TestCase):
                         await asyncio.sleep(0.05)
                     self.assertTrue(ready.exists(), "lock holder did not acquire BEGIN IMMEDIATE")
                     started = time.monotonic()
-                    result = await pool.call(0, "save_fact", self._save_arguments(0, 0))
+                    result = await pool.call(0, "save_conversation", self._save_arguments(0, 0))
                     elapsed = time.monotonic() - started
                 finally:
                     try:
@@ -451,7 +451,7 @@ class CrossProcessWriteTests(unittest.TestCase):
         async def runner() -> tuple[dict[str, Any], dict[str, Any]]:
             async with StdioSessionPool(self.root, 2, extra_env=env) as pool:
                 update_task = asyncio.create_task(
-                    pool.call(0, "update", {"id": "fact-concurrency-seed", "changes": {"title": "rebuild trigger"}})
+                    pool.call(0, "update", {"id": "conv-concurrency-seed", "changes": {"title": "rebuild trigger"}})
                 )
                 for _ in range(40):
                     await asyncio.sleep(0.05)

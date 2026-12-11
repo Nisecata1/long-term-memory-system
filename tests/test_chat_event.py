@@ -109,87 +109,35 @@ class ChatEventTests(unittest.TestCase):
             model_path=str(model_dir),
         )
 
-    def _create_v3_chat_database(self) -> None:
-        with closing(sqlite3.connect(self.db_path)) as connection:
-            connection.row_factory = sqlite3.Row
-            connection.execute(
-                """
-                CREATE TABLE memory_registry (
-                    id TEXT PRIMARY KEY,
-                    memory_kind TEXT NOT NULL,
-                    created_at TEXT NOT NULL,
-                    updated_at TEXT NOT NULL
-                )
-                """
-            )
-            connection.execute(
-                """
-                CREATE TABLE chat_events (
-                    id TEXT PRIMARY KEY,
-                    title TEXT NOT NULL,
-                    short_summary TEXT NOT NULL,
-                    detailed_summary TEXT NOT NULL,
-                    reference_doc_path TEXT NOT NULL,
-                    tags_json TEXT NOT NULL,
-                    source_paths_json TEXT NOT NULL,
-                    retrieval_fields_json TEXT NOT NULL
-                )
-                """
-            )
-            connection.execute(
-                "INSERT INTO memory_registry VALUES (?, ?, ?, ?)",
-                ("event-test", "chat_event", "2026-01-01T00:00:00", "2026-01-01T00:00:00"),
-            )
-            connection.execute(
-                "INSERT INTO chat_events VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-                (
-                    "event-test",
-                    "legacy event",
-                    "legacy summary",
-                    "legacy detailed summary",
-                    "",
-                    '["legacy"]',
-                    "[]",
-                    '["title", "short_summary", "tags"]',
-                ),
-            )
-            connection.execute("PRAGMA user_version = 3")
-            connection.commit()
-
-    def test_v3_migration_copies_legacy_summary_and_is_idempotent(self) -> None:
-        self._create_v3_chat_database()
+    def test_sqlite_schema_initialization_is_idempotent(self) -> None:
         with closing(sqlite3.connect(self.db_path)) as connection:
             connection.row_factory = sqlite3.Row
             utils.initialize_sqlite_schema(connection)
             utils.initialize_sqlite_schema(connection)
+            tables = {
+                row["name"]
+                for row in connection.execute("SELECT name FROM sqlite_master WHERE type = 'table'").fetchall()
+            }
             columns = {
                 row["name"]
-                for row in connection.execute("PRAGMA table_info(chat_events)").fetchall()
+                for row in connection.execute("PRAGMA table_info(conversations)").fetchall()
             }
-            row = connection.execute(
-                "SELECT raw_dialogue, detailed_summary FROM chat_events WHERE id = 'event-test'"
-            ).fetchone()
-            view_row = connection.execute(
-                "SELECT detailed_summary, raw_dialogue FROM public_memory_view WHERE id = 'event-test'"
-            ).fetchone()
             self.assertEqual(connection.execute("PRAGMA user_version").fetchone()[0], 4)
+            self.assertTrue({"memory_registry", "conversations", "field_records"}.issubset(tables))
             self.assertIn("raw_dialogue", columns)
-            self.assertEqual(row["raw_dialogue"], "legacy detailed summary")
-            self.assertEqual(row["detailed_summary"], "legacy detailed summary")
-            self.assertEqual(view_row["detailed_summary"], "")
-            self.assertEqual(view_row["raw_dialogue"], "legacy detailed summary")
+            self.assertNotIn("detailed_summary", columns)
 
     def test_chat_payload_indexes_structured_messages_only_through_field_records(self) -> None:
         dialogue = build_dialogue("secret question", "secret response")
         payload = utils.build_payload(
-            memory_kind="chat_event",
+            memory_kind="conversation",
             title="event title",
             short_summary="event summary",
             raw_dialogue=dialogue,
             tags=["chat"],
             validate_reference_doc_path=False,
         )
-        self.assertEqual(payload["detailed_summary"], "")
+        self.assertNotIn("detailed_summary", payload)
         self.assertEqual(payload["raw_dialogue"], dialogue)
         self.assertNotIn("raw_dialogue", payload["retrieval_fields"])
         self.assertNotIn("secret", utils.build_retrieval_text(payload))
@@ -219,7 +167,7 @@ class ChatEventTests(unittest.TestCase):
         )
 
         legacy_payload = utils.build_payload(
-            memory_kind="chat_event",
+            memory_kind="conversation",
             title="legacy event",
             short_summary="legacy summary",
             raw_dialogue="user: legacy\nassistant: text",
@@ -236,22 +184,22 @@ class ChatEventTests(unittest.TestCase):
         )
         self.assertNotIn("raw_dialogue", {entry["source_field_name"] for entry in legacy_records})
 
-    def test_save_chat_event_schema_and_update_contract(self) -> None:
-        parameter_names = list(inspect.signature(server.save_chatEvent).parameters)
+    def test_save_conversation_schema_and_update_contract(self) -> None:
+        parameter_names = list(inspect.signature(server.save_conversation).parameters)
         self.assertEqual(parameter_names[:3], ["title", "short_summary", "raw_dialogue"])
         self.assertNotIn("detailed_summary", parameter_names)
         tools = json.loads((Path(server.__file__).parent / "mcp/tools.json").read_text(encoding="utf-8"))
-        schema = next(tool["inputSchema"] for tool in tools if tool["name"] == "save_chatEvent")
+        schema = next(tool["inputSchema"] for tool in tools if tool["name"] == "save_conversation")
         self.assertEqual(list(schema["properties"])[:3], ["title", "short_summary", "raw_dialogue"])
         self.assertNotIn("detailed_summary", schema["properties"])
 
-        self.assertNotIn("detailed_summary", utils.get_update_allowed_fields_for_memory_kind("chat_event"))
-        self.assertIn("raw_dialogue", utils.get_update_allowed_fields_for_memory_kind("chat_event"))
+        self.assertNotIn("detailed_summary", utils.get_update_allowed_fields_for_memory_kind("conversation"))
+        self.assertIn("raw_dialogue", utils.get_update_allowed_fields_for_memory_kind("conversation"))
         with self.assertRaises(ValueError):
             utils.validate_update_changes({"raw_dialogue": None})
         with self.assertRaises(ValueError):
             utils.build_payload(
-                memory_kind="chat_event",
+                memory_kind="conversation",
                 title="event title",
                 short_summary="event summary",
                 raw_dialogue="",
@@ -259,7 +207,7 @@ class ChatEventTests(unittest.TestCase):
             )
         with self.assertRaisesRegex(ValueError, "structured object"):
             utils.build_payload(
-                memory_kind="chat_event",
+                memory_kind="conversation",
                 title="event title",
                 short_summary="event summary",
                 raw_dialogue="user: old input",
@@ -267,7 +215,7 @@ class ChatEventTests(unittest.TestCase):
             )
         with self.assertRaisesRegex(ValueError, "role must be one of"):
             utils.build_payload(
-                memory_kind="chat_event",
+                memory_kind="conversation",
                 title="event title",
                 short_summary="event summary",
                 raw_dialogue={"messages": [{"role": "tool", "content": "noise"}]},
@@ -285,52 +233,29 @@ class ChatEventTests(unittest.TestCase):
             generated_twice["messages"][0]["message_id"],
         )
 
-    def test_detail_projection_preserves_type_specific_contracts(self) -> None:
+    def test_detail_projection_preserves_conversation_contract(self) -> None:
         utils.ensure_sqlite_store_ready()
-        chat_payload = utils.build_payload(
-            memory_kind="chat_event",
+        conv_payload = utils.build_payload(
+            memory_kind="conversation",
             title="event title",
             short_summary="event summary",
             raw_dialogue=build_dialogue("hello", "hi"),
             tags=["chat"],
             validate_reference_doc_path=False,
         )
-        fact_payload = utils.build_payload(
-            memory_kind="fact",
-            title="fact title",
-            short_summary="fact summary",
-            detailed_summary="fact details",
-            tags=["fact"],
+        legacy_payload = utils.build_payload(
+            memory_kind="conversation",
+            title="legacy title",
+            short_summary="legacy summary",
+            raw_dialogue="legacy plain text",
+            tags=["legacy"],
             validate_reference_doc_path=False,
-        )
-        project_payload = utils.build_payload(
-            memory_kind="project_record",
-            title="project title",
-            short_summary="project summary",
-            detailed_summary="project details",
-            problem_background="background",
-            analysis="analysis",
-            action_steps="steps",
-            validation_result="validated",
-            project_id="projRegId-parent",
-            tags=["project"],
-            validate_reference_doc_path=False,
-        )
-        registry_payload = utils.build_payload(
-            memory_kind="project_registry",
-            title="registry title",
-            overview_summary="registry overview",
-            tags=["registry"],
-            validate_reference_doc_path=False,
+            allow_legacy_raw_dialogue=True,
         )
         base_times = {"created_at": "2026-01-01T00:00:00", "updated_at": "2026-01-01T00:00:00"}
         entries = [
-            {"id": "eventMemId-new", **base_times, **chat_payload},
-            {"id": "pmem-legacy", **base_times, **fact_payload},
-            {"id": "projMemId-new", **base_times, **project_payload},
-            {"id": "projRegId-new", **base_times, **registry_payload},
-            {"id": "projRegisterMemId-old", **base_times, **registry_payload},
-            {"id": "proj-legacy", **base_times, **registry_payload},
+            {"id": "convMemId-new", **base_times, **conv_payload},
+            {"id": "eventMemId-legacy", **base_times, **legacy_payload},
         ]
         with closing(sqlite3.connect(self.db_path)) as connection:
             utils.initialize_sqlite_schema(connection)
@@ -340,46 +265,43 @@ class ChatEventTests(unittest.TestCase):
         with patch.object(utils, "fetch_public_memory_entries_by_ids", side_effect=AssertionError("detail used public view")):
             details = server.get_detail_records_by_ids(
                 [
-                    "pmem-legacy",
-                    "eventMemId-new",
-                    "projMemId-new",
-                    "projRegId-new",
-                    "projRegisterMemId-old",
-                    "proj-legacy",
+                    "convMemId-new",
                     "missing-id",
                 ]
             )
-        by_id = {record["id"]: record for record in details["records"]}
-        self.assertEqual(
-            [record["id"] for record in details["records"]],
-            [
-                "pmem-legacy",
-                "eventMemId-new",
-                "projMemId-new",
-                "projRegId-new",
-                "projRegisterMemId-old",
-                "proj-legacy",
-            ],
-        )
+            full_details = server.get_detail_records_by_ids(
+                [
+                    "eventMemId-legacy",
+                    "convMemId-new",
+                    "missing-id",
+                ],
+                full_dialogue=True,
+            )
+        by_id = {record["id"]: record for record in full_details["records"]}
+        self.assertEqual([record["id"] for record in details["records"]], ["convMemId-new"])
         self.assertEqual(details["missing_ids"], ["missing-id"])
         self.assertEqual(
-            set(by_id["eventMemId-new"]),
+            [record["id"] for record in full_details["records"]],
+            [
+                "eventMemId-legacy",
+                "convMemId-new",
+            ],
+        )
+        self.assertEqual(full_details["missing_ids"], ["missing-id"])
+        self.assertEqual(
+            set(by_id["convMemId-new"]),
             {"id", "memory_kind", "created_at", "updated_at", "title", "short_summary", "raw_dialogue", "reference_doc_path", "tags", "source_paths"},
         )
-        self.assertIn("detailed_summary", by_id["pmem-legacy"])
-        self.assertNotIn("raw_dialogue", by_id["pmem-legacy"])
-        self.assertIn("problem_background", by_id["projMemId-new"])
-        for registry_id in ("projRegId-new", "projRegisterMemId-old", "proj-legacy"):
-            self.assertEqual(by_id[registry_id]["project_id"], registry_id)
-            self.assertNotIn("retrieval_fields_json", by_id[registry_id])
+        self.assertEqual(by_id["eventMemId-legacy"]["memory_kind"], "conversation")
+        self.assertEqual(by_id["eventMemId-legacy"]["raw_dialogue"], "legacy plain text")
+        with self.assertRaisesRegex(ValueError, "full_dialogue=true"):
+            server.get_detail_records_by_ids(["eventMemId-legacy"])
 
     def test_detail_id_routing_supports_legacy_prefixes_and_rejects_field_records(self) -> None:
-        self.assertEqual(utils.resolve_memory_kind_from_record_id("eventMemId-1"), "chat_event")
-        self.assertEqual(utils.resolve_memory_kind_from_record_id("factMemId-1"), "fact")
-        self.assertEqual(utils.resolve_memory_kind_from_record_id("projMemId-1"), "project_record")
-        for registry_id in ("projRegId-1", "projRegisterMemId-1", "proj-legacy"):
-            self.assertEqual(utils.resolve_memory_kind_from_record_id(registry_id), "project_registry")
-        self.assertIsNone(utils.resolve_memory_kind_from_record_id("pmem-legacy"))
+        self.assertEqual(utils.resolve_memory_kind_from_record_id("convMemId-1"), "conversation")
+        self.assertEqual(utils.resolve_memory_kind_from_record_id("eventMemId-1"), "conversation")
+        for legacy_id in ("factMemId-1", "projMemId-1", "projRegId-1", "projRegisterMemId-1", "proj-legacy", "pmem-legacy"):
+            self.assertIsNone(utils.resolve_memory_kind_from_record_id(legacy_id))
         with self.assertRaisesRegex(ValueError, "field_record is an internal index asset"):
             server.get_detail_records_by_ids(["fmem-internal"])
 
@@ -415,7 +337,7 @@ class ChatEventTests(unittest.TestCase):
 
         parent_a = {
             "id": "eventMemId-parent-a",
-            "memory_kind": "chat_event",
+            "memory_kind": "conversation",
             "title": "parent a",
             "short_summary": "summary a",
             "created_at": "2026-01-01T00:00:00",
@@ -425,7 +347,7 @@ class ChatEventTests(unittest.TestCase):
         }
         parent_b = {
             "id": "eventMemId-parent-b",
-            "memory_kind": "chat_event",
+            "memory_kind": "conversation",
             "title": "parent b",
             "short_summary": "summary b",
             "created_at": "2026-01-01T00:00:00",
@@ -505,9 +427,9 @@ class ChatEventTests(unittest.TestCase):
             encoding="utf-8",
         )
         tokenizer = CharacterTokenizer(model_max_length=20)
-        with patch.object(utils, "CHAT_EVENT_CHUNK_MAX_TOKENS", 16), patch.object(
+        with patch.object(utils, "CONVERSATION_CHUNK_MAX_TOKENS", 16), patch.object(
             utils,
-            "CHAT_EVENT_CHUNK_OVERLAP_TOKENS",
+            "CONVERSATION_CHUNK_OVERLAP_TOKENS",
             0,
         ):
             chunks = utils.split_dialogue_message_content(
@@ -521,7 +443,7 @@ class ChatEventTests(unittest.TestCase):
 
         source_entry = {
             "id": "event-chunked",
-            "memory_kind": "chat_event",
+            "memory_kind": "conversation",
             "raw_dialogue": {
                 "schema_version": 1,
                 "messages": [
@@ -531,9 +453,9 @@ class ChatEventTests(unittest.TestCase):
             "created_at": "2026-01-01T00:00:00",
             "updated_at": "2026-01-01T00:00:00",
         }
-        with patch.object(utils, "CHAT_EVENT_CHUNK_MAX_TOKENS", 16), patch.object(
+        with patch.object(utils, "CONVERSATION_CHUNK_MAX_TOKENS", 16), patch.object(
             utils,
-            "CHAT_EVENT_CHUNK_OVERLAP_TOKENS",
+            "CONVERSATION_CHUNK_OVERLAP_TOKENS",
             0,
         ):
             field_records = utils.build_chat_dialogue_field_record_entries(
@@ -551,15 +473,15 @@ class ChatEventTests(unittest.TestCase):
 
         utils.ensure_sqlite_store_ready()
         seed_payload = utils.build_payload(
-            memory_kind="fact",
+            memory_kind="conversation",
             title="seed title",
             short_summary="seed summary",
-            detailed_summary="seed details",
+            raw_dialogue=build_dialogue("seed question", "seed response"),
             tags=["seed"],
             validate_reference_doc_path=False,
         )
         seed_entry = {
-            "id": "fact-seed",
+            "id": "conv-seed",
             "created_at": "2026-01-01T00:00:00",
             "updated_at": "2026-01-01T00:00:00",
             **seed_payload,
@@ -572,7 +494,7 @@ class ChatEventTests(unittest.TestCase):
 
         with patch.object(server, "INDEX_PATH", utils.INDEX_PATH), patch.object(server, "META_PATH", utils.META_PATH):
             saved = server.save_record(
-                memory_kind="chat_event",
+                memory_kind="conversation",
                 title="chat title",
                 short_summary="chat summary",
                 raw_dialogue=build_dialogue("raw-secret question", "raw-secret response"),
@@ -670,26 +592,30 @@ class ChatEventTests(unittest.TestCase):
         embedder = RecordingEmbedder()
         base_times = {"created_at": "2026-01-01T00:00:00", "updated_at": "2026-01-01T00:00:00"}
         target_payload = utils.build_payload(
-            memory_kind="fact",
+            memory_kind="conversation",
             title="target title",
             short_summary="target summary",
-            detailed_summary="target details",
+            raw_dialogue=build_dialogue("target raw input", "target raw output"),
             tags=["target"],
             validate_reference_doc_path=False,
         )
         other_payload = utils.build_payload(
-            memory_kind="chat_event",
+            memory_kind="conversation",
             title="other title",
             short_summary="other summary",
             raw_dialogue=build_dialogue("unrelated raw input", "unrelated raw output"),
             tags=["other"],
             validate_reference_doc_path=False,
         )
-        target = {"id": "fact-target", **base_times, **target_payload}
+        target = {"id": "conv-target", **base_times, **target_payload}
         other = {"id": "event-other", **base_times, **other_payload}
         entries = [
             target,
-            *utils.build_field_record_entries(target),
+            *utils.build_field_record_entries(
+                target,
+                dialogue_tokenizer=embedder.tokenizer,
+                model_path=str(model_dir),
+            ),
             other,
             *utils.build_field_record_entries(
                 other,
@@ -706,7 +632,7 @@ class ChatEventTests(unittest.TestCase):
         missing_id = next(
             str(entry["id"])
             for entry in utils.fetch_store_entries_by_ids(meta["row_to_id"])
-            if entry.get("source_field_name") == "raw_dialogue"
+            if entry.get("source_memory_id") == "event-other" and entry.get("source_field_name") == "raw_dialogue"
         )
         missing_index = meta["row_to_id"].index(missing_id)
         kept_ids = [entry_id for entry_id in meta["row_to_id"] if entry_id != missing_id]
@@ -725,7 +651,7 @@ class ChatEventTests(unittest.TestCase):
             side_effect=AssertionError("unrelated cache drift must stay incremental"),
         ):
             result = server.update_record(
-                record_id="fact-target",
+                record_id="conv-target",
                 changes={"title": "target title changed"},
                 embedder=embedder,
                 model_path=str(model_dir),
@@ -744,14 +670,14 @@ class ChatEventTests(unittest.TestCase):
         model_dir = self._create_fake_model()
         embedder = RecordingEmbedder()
         payload = utils.build_payload(
-            memory_kind="fact",
+            memory_kind="conversation",
             title="stale meta title",
             short_summary="stale meta summary",
-            detailed_summary="stale meta details",
+            raw_dialogue=build_dialogue("stale user", "stale assistant"),
             tags=[],
             validate_reference_doc_path=False,
         )
-        entry = {"id": "fact-stale-meta", "created_at": "2026-01-01T00:00:00", "updated_at": "2026-01-01T00:00:00", **payload}
+        entry = {"id": "conv-stale-meta", "created_at": "2026-01-01T00:00:00", "updated_at": "2026-01-01T00:00:00", **payload}
         self._store_and_index([entry, *utils.build_field_record_entries(entry)], embedder, model_dir)
         with self.artifact_paths["META_PATH"].open("r", encoding="utf-8") as handle:
             meta = json.load(handle)
@@ -774,7 +700,7 @@ class ChatEventTests(unittest.TestCase):
 
         with patch.object(utils, "launch_background_full_rebuild", side_effect=fake_launch):
             result = server.update_record(
-                record_id="fact-stale-meta",
+                record_id="conv-stale-meta",
                 changes={"title": "changed with stale meta"},
                 embedder=embedder,
                 model_path=str(model_dir),
@@ -786,14 +712,14 @@ class ChatEventTests(unittest.TestCase):
         model_dir = self._create_fake_model()
         embedder = RecordingEmbedder()
         payload = utils.build_payload(
-            memory_kind="fact",
+            memory_kind="conversation",
             title="fallback title",
             short_summary="fallback summary",
-            detailed_summary="fallback details",
+            raw_dialogue=build_dialogue("fallback user", "fallback assistant"),
             tags=[],
             validate_reference_doc_path=False,
         )
-        entry = {"id": "fact-fallback", "created_at": "2026-01-01T00:00:00", "updated_at": "2026-01-01T00:00:00", **payload}
+        entry = {"id": "conv-fallback", "created_at": "2026-01-01T00:00:00", "updated_at": "2026-01-01T00:00:00", **payload}
         self._store_and_index([entry, *utils.build_field_record_entries(entry)], embedder, model_dir)
         with self.artifact_paths["META_PATH"].open("r", encoding="utf-8") as handle:
             meta = json.load(handle)
@@ -806,7 +732,7 @@ class ChatEventTests(unittest.TestCase):
 
         with patch.object(utils, "launch_background_full_rebuild", side_effect=fake_launch):
             result = server.update_record(
-                record_id="fact-fallback",
+                record_id="conv-fallback",
                 changes={"title": "changed after signature drift"},
                 embedder=embedder,
                 model_path=str(model_dir),
@@ -817,14 +743,14 @@ class ChatEventTests(unittest.TestCase):
         model_dir = self._create_fake_model()
         embedder = RecordingEmbedder()
         payload = utils.build_payload(
-            memory_kind="fact",
+            memory_kind="conversation",
             title="uncached title",
             short_summary="uncached summary",
-            detailed_summary="uncached details",
+            raw_dialogue=build_dialogue("uncached user", "uncached assistant"),
             tags=[],
             validate_reference_doc_path=False,
         )
-        entry = {"id": "fact-uncached", "created_at": "2026-01-01T00:00:00", "updated_at": "2026-01-01T00:00:00", **payload}
+        entry = {"id": "conv-uncached", "created_at": "2026-01-01T00:00:00", "updated_at": "2026-01-01T00:00:00", **payload}
         utils.ensure_sqlite_store_ready()
         with closing(utils.get_sqlite_connection()) as connection:
             utils.upsert_store_entries([entry, *utils.build_field_record_entries(entry)], connection=connection)
@@ -836,7 +762,7 @@ class ChatEventTests(unittest.TestCase):
 
         with patch.object(utils, "launch_background_full_rebuild", side_effect=fake_launch):
             result = server.update_record(
-                record_id="fact-uncached",
+                record_id="conv-uncached",
                 changes={"title": "changed without cache"},
                 embedder=embedder,
                 model_path=str(model_dir),
@@ -847,14 +773,14 @@ class ChatEventTests(unittest.TestCase):
         model_dir = self._create_fake_model()
         embedder = RecordingEmbedder()
         payload = utils.build_payload(
-            memory_kind="fact",
+            memory_kind="conversation",
             title="invalid cache title",
             short_summary="invalid cache summary",
-            detailed_summary="invalid cache details",
+            raw_dialogue=build_dialogue("invalid user", "invalid assistant"),
             tags=[],
             validate_reference_doc_path=False,
         )
-        entry = {"id": "fact-invalid-cache", "created_at": "2026-01-01T00:00:00", "updated_at": "2026-01-01T00:00:00", **payload}
+        entry = {"id": "conv-invalid-cache", "created_at": "2026-01-01T00:00:00", "updated_at": "2026-01-01T00:00:00", **payload}
         self._store_and_index([entry, *utils.build_field_record_entries(entry)], embedder, model_dir)
         with self.artifact_paths["META_PATH"].open("r", encoding="utf-8") as handle:
             meta = json.load(handle)
@@ -867,7 +793,7 @@ class ChatEventTests(unittest.TestCase):
 
         with patch.object(utils, "launch_background_full_rebuild", side_effect=fake_launch):
             result = server.update_record(
-                record_id="fact-invalid-cache",
+                record_id="conv-invalid-cache",
                 changes={"title": "changed with invalid cache"},
                 embedder=embedder,
                 model_path=str(model_dir),

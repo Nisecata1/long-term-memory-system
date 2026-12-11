@@ -19,7 +19,25 @@ import memory_service as server
 import server_utils as utils
 
 
+class CharacterTokenizer:
+    def __init__(self, model_max_length: int) -> None:
+        self.model_max_length = model_max_length
+
+    def num_special_tokens_to_add(self, pair: bool = False) -> int:
+        return 3 if pair else 2
+
+    def encode(self, text: str, add_special_tokens: bool = False, **_: object) -> list[int]:
+        del add_special_tokens
+        return [ord(character) for character in text]
+
+    def decode(self, token_ids: list[int], **_: object) -> str:
+        return "".join(chr(token_id) for token_id in token_ids)
+
+
 class DeterministicEmbedder:
+    def __init__(self) -> None:
+        self.tokenizer = CharacterTokenizer(model_max_length=512)
+
     def encode(self, texts: list[str], **_: object) -> np.ndarray:
         vectors = []
         for text in texts:
@@ -57,6 +75,8 @@ def configure_runtime() -> Path:
     embedder = DeterministicEmbedder()
     utils.get_embedder = lambda *_args, **_kwargs: embedder
     server.get_embedder = lambda *_args, **_kwargs: embedder
+    utils.get_embedding_tokenizer = lambda *_args, **_kwargs: embedder.tokenizer
+    server.get_embedding_tokenizer = lambda *_args, **_kwargs: embedder.tokenizer
     rebuild_delay = float(os.environ.get("MEMORY_RAG_REBUILD_DELAY", "0"))
     if rebuild_delay > 0:
         original_rebuild = utils.rebuild_vector_index
@@ -73,15 +93,15 @@ def seed_database() -> None:
     root = configure_runtime()
     utils.ensure_sqlite_store_ready()
     payload = utils.build_payload(
-        memory_kind="fact",
+        memory_kind="conversation",
         title="concurrency seed",
         short_summary="seed summary",
-        detailed_summary="seed details",
+        raw_dialogue={"schema_version": 1, "messages": [{"message_id": "m-seed", "role": "user", "content": "seed details"}]},
         tags=["concurrency-seed"],
         validate_reference_doc_path=False,
     )
     entry = {
-        "id": "fact-concurrency-seed",
+        "id": "conv-concurrency-seed",
         "created_at": "2026-01-01T00:00:00",
         "updated_at": "2026-01-01T00:00:00",
         **payload,

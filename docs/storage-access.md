@@ -9,7 +9,7 @@
 | `app_runtime.py` | 本机 MongoDB 启动、主程序单实例启动、状态和进程生命周期 |
 | `application.py` | PowerShell 常驻主程序、HTTP MCP 接口、模型初始化和请求协调 |
 | `mcp/server.py` | stdio MCP 与主程序 HTTP MCP 的连接，不自行加载数据库和模型 |
-| `memory_service.py` | 原有八个公开工具及其业务函数 |
+| `memory_service.py` | 五个公开工具及其业务函数 |
 | `memory_domain.py` | 消息规范化、编号、代表消息和上下文等纯规则 |
 | `memory_access.py` | 搜索和详情的读取协调，接受普通业务字典 |
 | `mongo_store.py` | MongoDB 文档、索引、消息范围查询及事务 |
@@ -19,13 +19,13 @@
 
 ## MongoDB 如何保存消息
 
-`chat_events._id` 保留库内会话记录编号，保存标题、摘要、标签、来源、消息数及 `dialogue_header`。`dialogue_header` 是原始 `raw_dialogue` 除 `messages` 外的字段。每条原始消息保存在 `chat_messages`，有 `chat_event_id`、`seq`、原 `message_id`、`role`、`content`，以及原有可选时间戳/元数据。消息文档 `_id` 由库内会话编号与原消息编号稳定计算。
+`conversations._id` 保留库内会话记录编号，保存标题、摘要、标签、来源、消息数及 `dialogue_header`。`dialogue_header` 是原始 `raw_dialogue` 除 `messages` 外的字段。每条原始消息保存在 `chat_messages`，有 `conversation_id`、`seq`、原 `message_id`、`role`、`content`，以及原有可选时间戳/元数据。消息文档 `_id` 由库内会话编号与原消息编号稳定计算。
 
 `seq` 从 0 开始，只表示消息在该记录中的顺序。不按 QA 分组，不以时间戳替代消息顺序，不改原消息编号。消息表关联的是库内记录编号；历史多份记录可以有相同来源 `session_id`，不强行合并。
 
-两个唯一联合索引分别是 `(chat_event_id, message_id)` 与 `(chat_event_id, seq)`。查询某消息先定位 `seq`，再读取前后范围；完整读取按 `seq` 排序并还原原始正文对象。
+两个唯一联合索引分别是 `(conversation_id, message_id)` 与 `(conversation_id, seq)`。查询某消息先定位 `seq`，再读取前后范围；完整读取按 `seq` 排序并还原原始正文对象。
 
-公开记忆另有 `project_registry`、`project_records`、`facts`，检索切片在 `field_records`，轻量目录在 `memory_registry`。MongoDB 原生保存标签数组、消息元数据和切片值，不把全部消息重新塞入一个大字符串。
+检索切片在 `field_records`，轻量目录在 `memory_registry`，系统状态在 `_schema`。MongoDB 原生保存标签数组、消息元数据和切片值，不把全部消息重新塞入一个大字符串。完整字段字典见 [database-schema.md](database-schema.md)。
 
 ## 各功能实际读取什么
 
@@ -61,13 +61,13 @@ from app_security import mongo_client_options
 from app_runtime import load_config
 full_config = load_config()
 db = MongoClient(settings['uri'], **mongo_client_options(full_config, 'reader'))[settings['database']]
-cards = list(db.chat_events.find(
+cards = list(db.conversations.find(
     {'session_id': source_session_id},
     {'title': 1, 'created_at': 1, 'updated_at': 1, 'tags': 1, 'source_paths': 1}
 ))
 # Agent 根据多条证据选择候选，不按“最新一条”自动替代判断。
 messages = list(db.chat_messages.find(
-    {'chat_event_id': selected_record_id}
+    {'conversation_id': selected_record_id}
 ).sort('seq', 1))
 ```
 

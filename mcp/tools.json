@@ -1,147 +1,7 @@
 [
   {
-    "name": "save_fact",
-    "description": "保存一条长期 fact 记忆，用于记录跨会话稳定的个人长期事实、偏好、约束或目标，更新最近更新时间线，并重建 RAG 向量索引。AI 在调用前应先整理内容；如用户指定了参考文档，AI 应先阅读文档，再提取并补充结构化字段。正式入库内容只应包含已验证的事实、用户明确实践过的操作，或能被文件、截图、日志、命令输出直接证明的结论；不要把未验证的推测、归因或建议写成正式事实记忆。如果与已有已验证事实相似，优先先 search 并融合到已有记录或本次更新里，不要重复堆新的近似表述。推荐流程：1. 先 search 看看是否已有与当前主题相近的 fact 记忆。2. 如果已存在相近 fact，优先判断是否应该对已有记忆执行 update。3. 如果不存在合适 fact，再调用 save_fact 新建一条事实记忆。请注意，只有真正稳定、可跨会话复用的规则和个人事实才值得存为 fact；不要把项目问题排查记录或一次性事件存成 fact，它们有专属的 project_record 和 chat_event 接口。",
-    "inputSchema": {
-      "additionalProperties": false,
-      "properties": {
-        "title": {
-          "description": "必填。记录标题，用一句话概括本次记忆。只写已验证事实、用户明确实践过的操作，或有直接证据支撑的结论；不要补写未经验证的推测、归因或建议。",
-          "title": "Title",
-          "type": "string"
-        },
-        "short_summary": {
-          "description": "必填。用于嵌入检索的简短摘要，建议控制在一两句话内。这个字段需要 AI 主动总结，会放在 retrieval_fields 的第二位。内容只应来自已验证事实、用户明确实践过的操作，或有直接证据支撑的结论；如果与已有已验证内容相似，优先融合整理，不要重复新编近似说法。",
-          "title": "Short Summary",
-          "type": "string"
-        },
-        "detailed_summary": {
-          "description": "必填。AI 整理后的最终详细总结，也是正式入库字段。如果用户指定了参考文档，这里的信息不能比参考文档更少。只允许写入已验证事实、用户明确实践过的操作，或能被文件、截图、日志、命令输出直接证明的结论，不得补写未经验证的推测、归因或建议。",
-          "title": "Detailed Summary",
-          "type": "string"
-        },
-        "problem_background": {
-          "anyOf": [
-            {
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "description": "project_record 必填，其他类型可选。用于保存问题及其背景、故障现象，以及这条已解决问题为什么值得记录；不要写成流水账。只写已验证事实、用户明确实践过的操作，或有直接证据支撑的结论；如果与已有已验证内容相似，优先融合整理。",
-          "title": "Problem Background"
-        },
-        "analysis": {
-          "anyOf": [
-            {
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "description": "project_record 必填，其他类型可选。用于保存已证实的原因判断、取舍依据和排查结论，以及为什么这样判断、为什么这么做；要留下后续可复用的思路。这里只允许写入已验证事实、用户明确实践过的操作，或能被文件、截图、日志、命令输出直接证明的结论，不要写怀疑方向、猜测性归因或未证实判断。",
-          "title": "Analysis"
-        },
-        "action_steps": {
-          "anyOf": [
-            {
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "description": "project_record 必填，其他类型可选。用于保存真正解决问题时执行的关键步骤、命令、操作顺序或具体处理动作，不要堆无用流水过程。只写用户明确实践过的操作，或有文件、截图、日志、命令输出可直接证明的动作和结果；不要补写未经实践的建议性步骤。",
-          "title": "Action Steps"
-        },
-        "validation_result": {
-          "anyOf": [
-            {
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "description": "project_record 必填，其他类型可选。用于保存测试、验证、复现是否消失、验收结果等验证结论；默认应记录已经解决并验证过的问题。这里只写已验证结果或能被文件、截图、日志、命令输出直接证明的结论；不要补写未经验证的判断。",
-          "title": "Validation Result"
-        },
-        "tags": {
-          "anyOf": [
-            {
-              "items": {
-                "type": "string"
-              },
-              "type": "array"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "description": "最终存储必有。推荐由 AI 传入标签数组；如果缺失，服务端会做基础兜底补全。",
-          "examples": [
-            [
-              "Quicker",
-              "Windows",
-              "故障修复"
-            ]
-          ],
-          "title": "Tags"
-        },
-        "source_paths": {
-          "anyOf": [
-            {
-              "items": {
-                "type": "string"
-              },
-              "type": "array"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "description": "可选。普通来源材料路径或链接列表，例如日志、网页、截图来源。",
-          "examples": [
-            [
-              "C:\\Users\\ndir\\notes\\issue-log.md"
-            ]
-          ],
-          "title": "Source Paths"
-        },
-        "reference_doc_path": {
-          "anyOf": [
-            {
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "description": "可选。参考文档路径。仅当用户指定了现成文档让 AI 归档时填写，不与 source_paths 混用。",
-          "title": "Reference Doc Path"
-        }
-      },
-      "required": [
-        "title",
-        "short_summary",
-        "detailed_summary"
-      ],
-      "title": "save_factRequest",
-      "type": "object"
-    }
-  },
-  {
-    "name": "save_chatEvent",
-    "description": "专门用于保存一条会话事件记忆。这个接口固定把 memory_kind 设为 chat_event。raw_dialogue 保存结构化 user/assistant 原始消息；主字段不直接参与向量化，但每条消息会派生内部 field_record 用于检索。chat_event 默认按新事件存储，不因为主题相近、人物相近或问题相近，就默认更新旧 chat_event。只有在补充刚写入不久的同一事件，或纠正原记录事实错误时，才应优先考虑 update 旧 chat_event。正式入库内容只应包含已验证的事实、用户明确实践过的操作，或能被文件、截图、日志、命令输出直接证明的结论；不要把未验证的推测、归因或建议写成正式记忆。",
+    "name": "save_conversation",
+    "description": "专门用于保存一条会话记忆。这个接口固定把 memory_kind 设为 conversation。raw_dialogue 保存结构化 user/assistant 原始消息；主字段不直接参与向量化，但每条消息会派生内部 field_record 用于检索。正式入库内容只应包含已验证的事实、用户明确实践过的操作，或能被文件、截图、日志、命令输出直接证明的结论；不要把未验证的推测、归因或建议写成正式记忆。",
     "inputSchema": {
       "$defs": {
         "ChatDialogueMessageInput": {
@@ -254,7 +114,7 @@
       "additionalProperties": false,
       "properties": {
         "title": {
-          "description": "必填。事件标题，用一句话概括这次会话事件。只写已验证事实、用户明确实践过的操作，或有直接证据支撑的结论；不要补写未经验证的推测、归因或建议。",
+          "description": "必填。会话标题，用一句话概括这次会话主题。只写已验证事实、用户明确实践过的操作，或有直接证据支撑的结论；不要补写未经验证的推测、归因或建议。",
           "title": "Title",
           "type": "string"
         },
@@ -300,7 +160,7 @@
           "description": "最终存储必有。推荐由 AI 传入标签数组；如果缺失，服务端会做基础兜底补全。",
           "examples": [
             [
-              "chat_event",
+              "conversation",
               "long-term-memory-system",
               "会话记录"
             ]
@@ -347,227 +207,27 @@
         "short_summary",
         "raw_dialogue"
       ],
-      "title": "save_chatEventRequest",
-      "type": "object"
-    }
-  },
-  {
-    "name": "create_project",
-    "description": "显式创建一条新的项目摘要记忆。这个接口固定把记录类型写成 project_registry，并自动生成 project_id。新创建的 project_id 格式固定为 projRegId-*。project_id 只用于聚合同项目的具体问题记录和项目摘要，不参与 embedding 文本。项目摘要会进入向量库，也会生成自己的 field_record。正式入库内容只应包含已验证的事实、用户明确实践过的操作，或能被文件、截图、日志、命令输出直接证明的结论；不要把未验证的推测、归因或建议写成正式记忆。",
-    "inputSchema": {
-      "additionalProperties": false,
-      "properties": {
-        "title": {
-          "description": "必填。项目名称，用一句话概括项目本身。标题会作为项目摘要检索文本的一部分。",
-          "title": "Title",
-          "type": "string"
-        },
-        "overview_summary": {
-          "description": "必填。项目整体概述。它是 project_registry 的核心正文，会参与项目摘要的 embedding 和 field_record 生成。这里只允许写入已验证事实、用户明确实践过的操作，或有直接证据支撑的结论。",
-          "title": "Overview Summary",
-          "type": "string"
-        },
-        "tags": {
-          "anyOf": [
-            {
-              "items": {
-                "type": "string"
-              },
-              "type": "array"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "description": "可选。项目标签数组，会和 title、overview_summary 一起参与检索文本拼接。",
-          "examples": [
-            [
-              "long-term-memory-system",
-              "SQLite",
-              "项目升级"
-            ]
-          ],
-          "title": "Tags"
-        },
-        "source_paths": {
-          "anyOf": [
-            {
-              "items": {
-                "type": "string"
-              },
-              "type": "array"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "description": "可选。普通来源材料路径或链接列表，例如设计说明、任务文档、日志来源。",
-          "examples": [
-            [
-              "C:\\Users\\ndir\\docs\\project-brief.md"
-            ]
-          ],
-          "title": "Source Paths"
-        },
-        "reference_doc_path": {
-          "anyOf": [
-            {
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "description": "可选。参考文档路径。仅当用户明确指定了参考文档让 AI 归档时填写，不与 source_paths 混用。",
-          "title": "Reference Doc Path"
-        }
-      },
-      "required": [
-        "title",
-        "overview_summary"
-      ],
-      "title": "create_projectRequest",
-      "type": "object"
-    }
-  },
-  {
-    "name": "save_project",
-    "description": "向一个已存在 project_id 的项目下保存一条新的 project_record。这个接口不会隐式创建项目；调用方必须先 create_project，再拿返回的 project_id 继续写项目问题。save_project 自己生成的记录 id 固定是 projMemId-*，传入的 project_id 则继续兼容旧 proj-* / projRegisterMemId-*。project_id 只负责把同项目的具体问题记录聚到一起，不参与 embedding 文本。正式入库内容只应包含已验证的事实、用户明确实践过的操作，或能被文件、截图、日志、命令输出直接证明的结论；不要把未验证的推测、归因或建议写成正式记忆。",
-    "inputSchema": {
-      "additionalProperties": false,
-      "properties": {
-        "project_id": {
-          "description": "必填。已存在的 project_id；只有 project_registry 里存在的 id 才允许挂接项目问题。新项目通常是 projRegId-*，旧 proj-* / projRegisterMemId-* 也继续兼容。",
-          "title": "Project Id",
-          "type": "string"
-        },
-        "title": {
-          "description": "必填。问题记录标题，用一句话概括这次项目问题或子主题。",
-          "title": "Title",
-          "type": "string"
-        },
-        "short_summary": {
-          "description": "必填。用于嵌入检索的简短摘要，建议控制在一两句话内。内容只应来自已验证事实、用户明确实践过的操作，或有直接证据支撑的结论。",
-          "title": "Short Summary",
-          "type": "string"
-        },
-        "detailed_summary": {
-          "description": "必填。AI 整理后的正式详细总结。只允许写入已验证事实、用户明确实践过的操作，或能被文件、截图、日志、命令输出直接证明的结论。",
-          "title": "Detailed Summary",
-          "type": "string"
-        },
-        "problem_background": {
-          "description": "必填。问题背景、故障现象，以及这条项目问题为什么值得记录。",
-          "title": "Problem Background",
-          "type": "string"
-        },
-        "analysis": {
-          "description": "必填。已证实的原因判断、取舍依据和排查结论；不要写怀疑方向或未证实归因。",
-          "title": "Analysis",
-          "type": "string"
-        },
-        "action_steps": {
-          "description": "必填。真正执行过的关键步骤、命令和操作顺序；不要补写未经实践的建议。",
-          "title": "Action Steps",
-          "type": "string"
-        },
-        "validation_result": {
-          "description": "必填。测试、验证、复现是否消失或验收结果等已证实结论。",
-          "title": "Validation Result",
-          "type": "string"
-        },
-        "tags": {
-          "anyOf": [
-            {
-              "items": {
-                "type": "string"
-              },
-              "type": "array"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "description": "可选。项目问题标签数组；缺失时服务端会做基础兜底补全。",
-          "examples": [
-            [
-              "SQLite",
-              "schema",
-              "long-term-memory-system"
-            ]
-          ],
-          "title": "Tags"
-        },
-        "source_paths": {
-          "anyOf": [
-            {
-              "items": {
-                "type": "string"
-              },
-              "type": "array"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "description": "可选。普通来源材料路径或链接列表，例如日志、网页、截图来源。",
-          "examples": [
-            [
-              "C:\\Users\\ndir\\logs\\issue.log"
-            ]
-          ],
-          "title": "Source Paths"
-        },
-        "reference_doc_path": {
-          "anyOf": [
-            {
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "description": "可选。参考文档路径。仅当用户明确指定了参考文档让 AI 归档时填写，不与 source_paths 混用。",
-          "title": "Reference Doc Path"
-        }
-      },
-      "required": [
-        "project_id",
-        "title",
-        "short_summary",
-        "detailed_summary",
-        "problem_background",
-        "analysis",
-        "action_steps",
-        "validation_result"
-      ],
-      "title": "save_projectRequest",
+      "title": "save_conversationRequest",
       "type": "object"
     }
   },
   {
     "name": "update",
-    "description": "按 id 更新一条已有记忆。changes 是补丁对象，传什么字段就改什么字段；通过校验后会按当前类型写回主数据并刷新受影响索引。changes 中新增或替换的内容，只应包含已验证的事实、用户明确实践过的操作，或能被文件、截图、日志、命令输出直接证明的结论；不要把未验证的推测、归因或建议补进已有记录。如果只是补充已有相似且已验证的内容，优先融合到原记录，而不是制造重复表达。",
+    "description": "按 id 更新一条已有记忆。changes 是补丁对象，传什么字段就改什么字段；通过校验后会写回主数据并刷新受影响索引。changes 中新增或替换的内容，只应包含已验证的事实、用户明确实践过的操作，或能被文件、截图、日志、命令输出直接证明的结论；不要把未验证的推测、归因或建议补进已有记录。",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
         "id": {
-          "description": "必填。要更新的目标记录 id，例如 pmem-xxxx。",
+          "description": "必填。要更新的目标记录 id，例如 convMemId-xxxx 或 eventMemId-xxxx。",
           "title": "Id",
           "type": "string"
         },
         "changes": {
           "additionalProperties": true,
-          "description": "必填。要修改的字段键值对对象，只传要改的业务字段。允许字段包括 title、short_summary、overview_summary、detailed_summary、raw_dialogue、problem_background、analysis、action_steps、validation_result、tags、source_paths、reference_doc_path。raw_dialogue 只适用于 chat_event；修改时必须传完整结构化对象，不能传字符串、null 或空对象。应先通过 get_details_by_ids(full_dialogue=true) 读取全文；带 context 的只读上下文视图会被拒绝。服务端会整体替换并重建这条会话的消息级 field_record；detailed_summary 不再适用于 chat_event。传入的业务字段值只应包含已验证事实、用户明确实践过的操作，或能被文件、截图、日志、命令输出直接证明的结论；不要把未验证的推测、归因或建议写成更新内容。project_id 不允许通过 update 修改。记忆类型切换不再由 update 完成；如果要把 chat_event 调整成 project_record，应由调用方重新提炼内容后调用 save 新存，必要时再 delete 原记录。如果与原记录或其他已有记录中的已验证内容相似，优先融合整理，不要重复补一条近似说法。",
+          "description": "必填。要修改的字段键值对对象，只传要改的业务字段。允许字段包括 title、short_summary、raw_dialogue、tags、source_paths、reference_doc_path。修改 raw_dialogue 时必须传完整结构化对象，不能传字符串、null 或空对象。应先通过 get_details_by_ids(full_dialogue=true) 读取全文；带 context 的只读上下文视图会被拒绝。服务端会整体替换并重建这条会话的消息级 field_record。传入的业务字段值只应包含已验证事实、用户明确实践过的操作，或能被文件、截图、日志、命令输出直接证明的结论；不要把未验证的推测、归因或建议写成更新内容。如果与原记录或其他已有记录中的已验证内容相似，优先融合整理，不要重复补一条近似说法。",
           "examples": [
             {
-              "analysis": "补充后的分析",
+              "short_summary": "更新后的摘要",
               "title": "更新后的标题"
             }
           ],
@@ -585,7 +245,7 @@
   },
   {
     "name": "search",
-    "description": "按向量相似度检索已保存的项目经验、项目摘要、会话事件和事实记忆，返回最相关的 top-k 条轻量候选记录。查询优先使用简洁、自足的自然语言，保留关键实体、关系、时间条件和要查的问题；避免机械压缩为关键词或直接粘贴整段聊天。top_k 限制主记忆数量；message_top_k 限制每条聊天记忆的代表消息数量，默认以配置为准（缺省3条）。matched_messages 返回代表消息 ID 和相似度，按分数降序选取且锚点不落入彼此的上下文窗口。相似度不是事实正确的概率，历史命中不代表当前事实。需要详情时调用 get_details_by_ids，并将各结果的 matched_message_ids 按记录 id 分组透传，读取命中消息上下文。聊天详情只传主记忆 id 且未请求全文时会读取末尾预览，不会自动沿用本次 search 的命中消息。",
+    "description": "按向量相似度检索已保存的会话记忆，返回最相关的 top-k 条轻量候选记录。查询优先使用简洁、自足的自然语言，保留关键实体、关系、时间条件和要查的问题；避免机械压缩为关键词或直接粘贴整段聊天。top_k 限制主记忆数量；message_top_k 限制每条会话记忆的代表消息数量，默认以配置为准（缺省3条）。matched_messages 返回代表消息 ID 和相似度，按分数降序选取且锚点不落入彼此的上下文窗口。相似度不是事实正确的概率，历史命中不代表当前事实。需要详情时调用 get_details_by_ids，并将各结果的 matched_message_ids 按记录 id 分组透传，读取命中消息上下文。会话详情只传主记忆 id 且未请求全文时会读取末尾预览，不会自动沿用本次 search 的命中消息。",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
@@ -624,16 +284,16 @@
   },
   {
     "name": "get_details_by_ids",
-    "description": "按记录 ids 读取一批项目经验、会话事件或事实记忆的详情。服务端根据 id 前缀直查对应的主记忆数据；未知旧前缀会回查主记录目录。chat_event 默认返回 raw_dialogue 只读上下文视图；透传 search 的 matched_message_ids 可定位命中消息。每个锚点前后各扩展 results.returnMessageNum 条（默认10），完整返回窗口并去重，不设40条上限。chat_event 在 full_dialogue=false 且只传主记忆 ids 或无有效锚点时返回末尾 2*returnMessageNum+1 条预览（默认最多21条），不是全文；不使用上一次 search 的命中状态。用 context.mode=tail_preview 识别预览，定位失效的消息 ID 在 context.unresolved_message_ids 中返回。message_top_k 仅限制 search，直接传入多个锚点不受其限制；历史命中不代表当前事实。context 说明裁剪状态，messages 中 type=omission 表示省略区间，不是实际对话消息。归档查重、合并写入或需要全文时必须传 full_dialogue=true；禁止将上下文视图直接回写 update。其他记忆类型返回完整详情，不进行消息裁剪。如果部分 id 不存在，会在 missing_ids 中显式返回。",
+    "description": "按记录 ids 读取一批会话记忆的详情。服务端根据 id 前缀直查对应的主记忆数据；未知旧前缀会回查主记录目录。conversation 默认返回 raw_dialogue 只读上下文视图；透传 search 的 matched_message_ids 可定位命中消息。每个锚点前后各扩展 results.returnMessageNum 条（默认10），完整返回窗口并去重。conversation 在 full_dialogue=false 且只传主记忆 ids 或无有效锚点时返回末尾 2*returnMessageNum+1 条预览（默认最多21条），不是全文；不使用上一次 search 的命中状态。用 context.mode=tail_preview 识别预览，定位失效的消息 ID 在 context.unresolved_message_ids 中返回。归档查重、合并写入或需要全文时必须传 full_dialogue=true；禁止将上下文视图直接回写 update。如果部分 id 不存在，会在 missing_ids 中显式返回。",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
         "ids": {
-          "description": "必填。要读取的主记忆 id 数组，不接受消息 msg-* 或内部 fmem-* 作为详情定位。即使只查一条也传 ids=[\"eventMemId-xxxx\"]；只传 ids 默认读取聊天末尾预览。",
+          "description": "必填。要读取的主记忆 id 数组，不接受消息 msg-* 或内部 fmem-* 作为详情定位。即使只查一条也传 ids=[\"convMemId-xxxx\"]；只传 ids 默认读取聊天末尾预览。",
           "examples": [
             [
-              "eventMemId-123456789abc",
-              "factMemId-abcdef123456"
+              "convMemId-123456789abc",
+              "eventMemId-abcdef123456"
             ]
           ],
           "items": {
@@ -658,7 +318,7 @@
             }
           ],
           "default": null,
-          "description": "可选。按主记忆 id 分组的消息 ID，键必须属于 ids；可根据 search 的评分选取部分消息，例如 {\"eventMemId-xxx\": [\"msg-1\", \"msg-2\"]}。消息 ID 不保证全库唯一；省略或空列表返回末尾预览，不自动沿用上次 search。",
+          "description": "可选。按主记忆 id 分组的消息 ID，键必须属于 ids；可根据 search 的评分选取部分消息，例如 {\"convMemId-xxx\": [\"msg-1\", \"msg-2\"]}。消息 ID 不保证全库唯一；省略或空列表返回末尾预览，不自动沿用上次 search。",
           "title": "Matched Message Ids"
         },
         "full_dialogue": {
@@ -682,11 +342,11 @@
       "additionalProperties": false,
       "properties": {
         "ids": {
-          "description": "必填。要删除的记录 id 数组。即使只删一条，也需要传 ids=[\"pmem-xxxx\"]。",
+          "description": "必填。要删除的记录 id 数组。即使只删一条，也需要传 ids=[\"convMemId-xxxx\"]。",
           "examples": [
             [
-              "pmem-123456789abc",
-              "pmem-abcdef123456"
+              "convMemId-123456789abc",
+              "eventMemId-abcdef123456"
             ]
           ],
           "items": {

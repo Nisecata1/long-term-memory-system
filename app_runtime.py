@@ -22,9 +22,10 @@ def config_path(value=None):
 
 def load_config(value=None):
     path = config_path(value)
-    data = yaml.safe_load(path.read_text(encoding="utf-8"))
+    raw = path.read_bytes()
+    data = yaml.safe_load(raw)
     data["_path"] = str(path)
-    data["_fingerprint"] = hashlib.sha256(path.read_bytes()).hexdigest()
+    data["_fingerprint"] = hashlib.sha256(raw).hexdigest()
     return data
 
 
@@ -128,11 +129,34 @@ def endpoint(config):
     return f"http://{host}:{int(app.get('port',18761))}"
 
 
+def instance_id(config):
+    return hashlib.sha256(os.path.normcase(str(config_path(config["_path"]))).encode()).hexdigest()
+
+
+def address_record(config):
+    path = Path(config["_path"])
+    return path.with_name(path.name + ".listen.json")
+
+
 def status(config):
-    try:
-        with urllib.request.urlopen(endpoint(config)+"/health",timeout=1) as r:
-            return json.load(r)
-    except Exception: return None
+    addresses = [endpoint(config)]
+    if config.get("_path") and address_record(config).is_file():
+        try:
+            active = json.loads(address_record(config).read_bytes())
+            if active["host"] in {"127.0.0.1", "localhost"} and 1 <= active["port"] <= 65535:
+                addresses.insert(0, endpoint({"application": active}))
+        except (KeyError, ValueError, TypeError, OSError):
+            pass
+    for address in dict.fromkeys(addresses):
+        try:
+            with urllib.request.urlopen(address+"/health",timeout=1) as response:
+                health = json.load(response)
+            if address != endpoint(config) and health.get("config_instance") != instance_id(config):
+                continue
+            return {**health, "active_endpoint": address}
+        except (OSError, ValueError):
+            continue
+    return None
 
 
 def application_is_starting(runtime):
@@ -146,6 +170,46 @@ def ensure_no_maintenance(runtime):
     if marker.exists():
         info=json.loads(marker.read_text(encoding='utf8'))
         raise RuntimeError('Memory application maintenance is in progress. Resume record: '+str(info.get('resume_file',marker)))
+
+
+class DataDirectoryOwner:
+    """Hold the same data-directory lease across requests and hand it off after a verified switch."""
+    def __init__(self, root):
+        self.root = root
+        self.lease = file_lock(root / ".memory-rag-owner.lock", timeout=1)
+        self.unavailable = None
+
+    def __enter__(self):
+        try:
+            self.lease.__enter__()
+        except TimeoutError:
+            raise  # A different live application owns these files.
+        except OSError as exc:
+            self.lease = None
+            self.unavailable = str(exc)
+        return self
+
+    def __exit__(self, *exc):
+        if self.lease:
+            return self.lease.__exit__(*exc)
+
+    @contextmanager
+    def switch(self, target):
+        if self.root == target and self.lease is not None:
+            yield
+            return
+        lease = file_lock(target / ".memory-rag-owner.lock", timeout=1)
+        lease.__enter__()
+        try:
+            yield
+        except BaseException:
+            lease.__exit__(*sys.exc_info())
+            raise
+        else:
+            if self.lease:
+                self.lease.__exit__(None, None, None)
+            self.root, self.lease = target, lease
+            self.unavailable = None
 
 
 def spawn_independent(config, runtime):
@@ -184,7 +248,7 @@ def ensure_application(value=None):
         if current:
             if current.get("config_fingerprint")!=config["_fingerprint"]:
                 raise RuntimeError("The application port is using another configuration; stop it or choose a different port.")
-            return endpoint(config)
+            return current.get("active_endpoint", endpoint(config))
         already_starting=application_is_starting(runtime)
         if not already_starting:
             flags=subprocess.CREATE_NO_WINDOW if os.name=='nt' else 0
@@ -198,7 +262,7 @@ def ensure_application(value=None):
             current=status(config)
             if current:
                 if current.get("config_fingerprint")!=config["_fingerprint"]: raise RuntimeError("Application startup identity mismatch")
-                return endpoint(config)
+                return current.get("active_endpoint", endpoint(config))
             if time.monotonic()-started>5 and not application_is_starting(runtime):
                 raise RuntimeError(f"Memory application stopped during startup. Inspect {runtime/'application.log'}")
             time.sleep(.25)

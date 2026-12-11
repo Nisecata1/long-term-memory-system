@@ -28,8 +28,18 @@ async def run():
     url = await backend_url()
     definitions = json.loads(Path(__file__).with_name("tools.json").read_text(encoding="utf-8"))
     tools = [Tool(**definition) for definition in definitions]
-    server = Server("long-term-memory-system")
     async with MemoryClient(url) as client:
+        if os.environ.get("MEMORY_API_URL"):
+            # Keep the adapter usable with older deployments and during a backend outage.
+            try:
+                info = await asyncio.wait_for(client.status(), timeout=2)
+            except (ApiError, asyncio.TimeoutError):
+                info = {}
+            name = info.get("server_name") or "long-term-memory-system"
+        else:
+            from app_runtime import load_config
+            name = load_config().get("server", {}).get("name", "long-term-memory-system")
+        server = Server(name)
         @server.list_tools()
         async def list_tools():
             return tools

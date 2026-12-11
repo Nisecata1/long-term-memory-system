@@ -52,7 +52,8 @@ class ManagedBoundaryTests(unittest.TestCase):
                         async with ClientSession(read,write,read_timeout_seconds=timedelta(seconds=240)) as client:
                             await client.initialize();await client.list_tools()
                             health=status(loaded);self.assertTrue(health['database_auth']);self.assertTrue(health['managed_writes_only'])
-                            saved=await client.call_tool('save_fact',{'title':'受管理的测试事实','short_summary':'权限测试','detailed_summary':'完整正文'})
+                            saved=await client.call_tool('save_conversation',{'title':'受管理会话','short_summary':'权限测试',
+                                'raw_dialogue':{'schema_version':1,'messages':[{'message_id':'original-1','role':'user','content':'原文'}]}})
                             self.assertFalse(saved.isError,saved.content);record_id=saved.structuredContent['id']
                             deadline=time.monotonic()+180
                             while True:
@@ -62,29 +63,20 @@ class ManagedBoundaryTests(unittest.TestCase):
                                 await asyncio.sleep(.1)
                             changed=await client.call_tool('update',{'id':record_id,'changes':{'title':'通过程序修改的标题'}})
                             self.assertFalse(changed.isError,changed.content)
-                            chat=await client.call_tool('save_chatEvent',{'title':'受管理会话','short_summary':'原始消息测试',
-                                'raw_dialogue':{'schema_version':1,'messages':[{'message_id':'original-1','role':'user','content':'原文'}]}})
-                            self.assertFalse(chat.isError,chat.content)
-                            project=await client.call_tool('create_project',{'title':'受管理项目','overview_summary':'事务和索引协调'})
-                            self.assertFalse(project.isError,project.content);project_id=project.structuredContent['project_id']
-                            issue=await client.call_tool('save_project',{'project_id':project_id,'title':'接口验证','short_summary':'测试',
-                                'detailed_summary':'完整正文','problem_background':'验证权限','analysis':'检查接口',
-                                'action_steps':'创建和删除','validation_result':'已验证'})
-                            self.assertFalse(issue.isError,issue.content)
-                            protected=await client.call_tool('delete_by_ids',{'ids':[project_id]})
-                            self.assertTrue(protected.isError)
-                            for identifier in [issue.structuredContent['id'],project_id,chat.structuredContent['id']]:
-                                removed=await client.call_tool('delete_by_ids',{'ids':[identifier]})
-                                self.assertFalse(removed.isError,removed.content)
+                            other_chat=await client.call_tool('save_conversation',{'title':'待删除会话','short_summary':'删除校验',
+                                'raw_dialogue':{'schema_version':1,'messages':[{'message_id':'del-1','role':'user','content':'待删除原文'}]}})
+                            self.assertFalse(other_chat.isError,other_chat.content)
+                            removed=await client.call_tool('delete_by_ids',{'ids':[other_chat.structuredContent['id']]})
+                            self.assertFalse(removed.isError,removed.content)
                             uri=config['storage']['mongodb']['uri'];name=config['storage']['mongodb']['database']
                             with MongoClient(uri,**app_security.mongo_client_options(config,'reader')) as reader:
-                                self.assertEqual(reader[name].facts.find_one({'_id':record_id})['title'],'通过程序修改的标题')
-                                with self.assertRaises(OperationFailure) as denied:reader[name].facts.update_one({'_id':record_id},{'$set':{'title':'非法直写'}})
+                                self.assertEqual(reader[name].conversations.find_one({'_id':record_id})['title'],'通过程序修改的标题')
+                                with self.assertRaises(OperationFailure) as denied:reader[name].conversations.update_one({'_id':record_id},{'$set':{'title':'非法直写'}})
                                 self.assertEqual(denied.exception.code,13)
                                 with self.assertRaises(OperationFailure):reader[name].field_records.delete_many({})
                             with MongoClient(uri) as anonymous:
-                                with self.assertRaises(OperationFailure):anonymous[name].facts.find_one({})
-                                with self.assertRaises(OperationFailure):anonymous[name].facts.delete_many({})
+                                with self.assertRaises(OperationFailure):anonymous[name].conversations.find_one({})
+                                with self.assertRaises(OperationFailure):anonymous[name].conversations.delete_many({})
                             direct=subprocess.run([sys.executable,'-c','import server_utils as u; u.get_memory_store()'],env=environment,capture_output=True,text=True,timeout=30)
                             self.assertNotEqual(direct.returncode,0);self.assertIn('PermissionError',direct.stderr)
                             with self.assertRaises(PermissionError):app_security.mongo_client_options(config,'writer')

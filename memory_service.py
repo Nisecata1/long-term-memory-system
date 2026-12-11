@@ -31,7 +31,6 @@ from server_utils import (
     build_embedding_model_fingerprint,
     build_dialogue_context,
     build_payload,
-    build_project_id,
     build_update_candidate_record,
     count_public_store_entries,
     encode_texts,
@@ -43,7 +42,6 @@ from server_utils import (
     STORAGE_BACKEND,
     fetch_public_memory_entries_by_ids,
     fetch_public_timeline_summary_entries,
-    fetch_project_registry_entry_by_title,
     fetch_search_entries_by_ids,
     fetch_search_parents_by_ids,
     fetch_store_entries_by_ids,
@@ -53,7 +51,6 @@ from server_utils import (
     load_rebuild_state,
     normalize_record_ids,
     now_iso,
-    project_registry_has_project_records,
     generate_memory_id,
     resolve_embed_device,
     resolve_embed_model_path,
@@ -112,13 +109,6 @@ def delete_records_by_ids(
             continue
         if is_field_record_entry(source_entry):
             raise ValueError(f"field_record is an internal index asset and cannot be deleted directly: {normalized_record_id}")
-        if (
-            str(source_entry.get("memory_kind") or "").strip() == "project_registry"
-            and project_registry_has_project_records(normalized_record_id)
-        ):
-            raise ValueError(
-                f"project_registry still has project_records attached and cannot be deleted: {normalized_record_id}"
-            )
         deleted_ids.append(normalized_record_id)
 
     if not deleted_ids:
@@ -208,7 +198,7 @@ def search_records(
             f"Query embedding dim {query_vector.shape[1]} does not match index dim {dim}."
         )
 
-    resolved_top_k = 5 if top_k is None else max(1, min(int(top_k), MAX_TOP_K))
+    resolved_top_k = max(1, min(5 if top_k is None else int(top_k), MAX_TOP_K))
     search_count = len(row_ids)
     # indices 是 FAISS 返回的 [[row_index_0, row_index_1, ...]] 形状的数组
     # 每个值就是向量在索引中的行号（位置编号）。
@@ -273,7 +263,7 @@ def search_records(
                 float(score),
                 matched_field_scores[result_id].get(matched_field_name, float("-inf")),
             )
-        if matched_field_name == "raw_dialogue" and source_entry.get("memory_kind") == "chat_event":
+        if matched_field_name == "raw_dialogue" and source_entry.get("memory_kind") == "conversation":
             segment = resolve_field_record_value(matched_entry, "raw_dialogue")
             if isinstance(segment, dict):
                 message_id = segment.get("message_id")
@@ -302,7 +292,7 @@ def search_records(
     final_results: list[dict[str, Any]] = []
     for result in sorted_results[:resolved_top_k]:
         result_id = str(result.get("id") or "").strip()
-        if public_entry_map[result_id].get("memory_kind") == "chat_event":
+        if public_entry_map[result_id].get("memory_kind") == "conversation":
             result["matched_messages"] = select_matched_messages(
                 matched_message_scores.get(result_id, {}), resolved_message_top_k
             )
@@ -329,14 +319,7 @@ def save_record(
     memory_kind: str,
     title: str,
     short_summary: str,
-    detailed_summary: str | None = None,
     raw_dialogue: Any = None,
-    overview_summary: str | None = None,
-    problem_background: str | None = None,
-    analysis: str | None = None,
-    action_steps: str | None = None,
-    validation_result: str | None = None,
-    project_id: str | None = None,
     tags: list[str] | str | None = None,
     source_paths: list[str] | str | None = None,
     reference_doc_path: str | None = None,
@@ -348,15 +331,8 @@ def save_record(
     payload = build_payload(
         memory_kind=memory_kind,
         title=title,
-        detailed_summary=detailed_summary,
         short_summary=short_summary,
         raw_dialogue=raw_dialogue,
-        overview_summary=overview_summary,
-        problem_background=problem_background,
-        analysis=analysis,
-        action_steps=action_steps,
-        validation_result=validation_result,
-        project_id=project_id,
         tags=tags,
         source_paths=source_paths,
         reference_doc_path=reference_doc_path,
@@ -395,8 +371,6 @@ def save_record(
         "timeline_summary": rebuild_result["timeline_summary"],
         "index_stats": rebuild_result["index_stats"],
     }
-    if str(normalized_saved_entry.get("project_id") or "").strip():
-        result["project_id"] = str(normalized_saved_entry.get("project_id") or "").strip()
     if "index_refresh_state" in rebuild_result:
         result["index_refresh_state"] = rebuild_result["index_refresh_state"]
         result["index_refresh_mode"] = rebuild_result["index_refresh_mode"]
@@ -472,8 +446,6 @@ def update_record(
         "timeline_summary": rebuild_result["timeline_summary"],
         "index_stats": rebuild_result["index_stats"],
     }
-    if str(normalized_updated_entry.get("project_id") or "").strip():
-        result["project_id"] = str(normalized_updated_entry.get("project_id") or "").strip()
     if "index_refresh_state" in rebuild_result:
         result["index_refresh_state"] = rebuild_result["index_refresh_state"]
         result["index_refresh_mode"] = rebuild_result["index_refresh_mode"]
@@ -483,182 +455,6 @@ def update_record(
         if "missing_entry_count" in rebuild_result:
             result["missing_entry_count"] = rebuild_result["missing_entry_count"]
     return result
-
-
-# 显式创建一条 project_registry 项目摘要；这里先挡住同名项目，再把项目摘要作为新的可检索主记忆写入统一索引。
-# create_project 生成的新项目注册 id 统一使用 projRegId-*；这条记录自己的 id 继续直接等于 project_id。
-def create_project_record(
-    title: str,
-    overview_summary: str,
-    tags: list[str] | str | None = None,
-    source_paths: list[str] | str | None = None,
-    reference_doc_path: str | None = None,
-    embedder: Any | None = None,
-    model_path: str | None = None,
-) -> dict[str, Any]:
-    existing_project = fetch_project_registry_entry_by_title(title)
-    if existing_project is not None:
-        raise ValueError(
-            f"project title already exists: {existing_project['title']} ({existing_project['id']})"
-        )
-    generated_project_id = build_project_id()
-    result = save_record(
-        memory_kind="project_registry",
-        title=title,
-        detailed_summary="",
-        short_summary="",
-        overview_summary=overview_summary,
-        project_id=generated_project_id,
-        tags=tags,
-        source_paths=source_paths,
-        reference_doc_path=reference_doc_path,
-        record_id_override=generated_project_id,
-        embedder=embedder,
-        model_path=model_path,
-    )
-    result["project_id"] = generated_project_id
-    return result
-
-
-# 向一个已存在 project_id 下面追加一条共享 project_record；这里先校验项目是否存在，再复用现有 save 增量刷新路径。
-# 这里不看 project_id 前缀，只要能查到 project_registry 就允许挂接，所以旧 proj-* / projRegisterMemId-* 项目会长期兼容。
-def save_project_record(
-    project_id: str,
-    title: str,
-    short_summary: str,
-    detailed_summary: str,
-    problem_background: str,
-    analysis: str,
-    action_steps: str,
-    validation_result: str,
-    tags: list[str] | str | None = None,
-    source_paths: list[str] | str | None = None,
-    reference_doc_path: str | None = None,
-    embedder: Any | None = None,
-    model_path: str | None = None,
-) -> dict[str, Any]:
-    normalized_project_id = str(project_id or "").strip()
-    if not normalized_project_id:
-        raise ValueError("project_id is required")
-    project_entry = fetch_store_entry_by_id(normalized_project_id)
-    if project_entry is None or str(project_entry.get("memory_kind") or "").strip() != "project_registry":
-        raise ValueError(f"project_id does not exist: {normalized_project_id}")
-    result = save_record(
-        memory_kind="project_record",
-        title=title,
-        detailed_summary=detailed_summary,
-        short_summary=short_summary,
-        problem_background=problem_background,
-        analysis=analysis,
-        action_steps=action_steps,
-        validation_result=validation_result,
-        project_id=normalized_project_id,
-        tags=tags,
-        source_paths=source_paths,
-        reference_doc_path=reference_doc_path,
-        embedder=embedder,
-        model_path=model_path,
-    )
-    result["project_id"] = normalized_project_id
-    return result
-
-
-# 对外暴露 save_fact 工具，专门用于保存长期 fact 事实记忆。
-def save_fact(
-    title: Annotated[
-        str,
-        Field(description="必填。记录标题，用一句话概括本次记忆。只写已验证事实、用户明确实践过的操作，或有直接证据支撑的结论；不要补写未经验证的推测、归因或建议。"),
-    ],
-    short_summary: Annotated[
-        str,
-        Field(
-            description=(
-                "必填。用于嵌入检索的简短摘要，建议控制在一两句话内。"
-                "这个字段需要 AI 主动总结，会放在 retrieval_fields 的第二位。"
-                "内容只应来自已验证事实、用户明确实践过的操作，或有直接证据支撑的结论；如果与已有已验证内容相似，优先融合整理，不要重复新编近似说法。"
-            ),
-        ),
-    ],
-    detailed_summary: Annotated[
-        str,
-        Field(
-            description=(
-                "必填。AI 整理后的最终详细总结，也是正式入库字段。"
-                "如果用户指定了参考文档，这里的信息不能比参考文档更少。"
-                "只允许写入已验证事实、用户明确实践过的操作，或能被文件、截图、日志、命令输出直接证明的结论，不得补写未经验证的推测、归因或建议。"
-            )
-        ),
-    ],
-    problem_background: Annotated[
-        str | None,
-        Field(
-            default=None,
-            description="project_record 必填，其他类型可选。用于保存问题及其背景、故障现象，以及这条已解决问题为什么值得记录；不要写成流水账。只写已验证事实、用户明确实践过的操作，或有直接证据支撑的结论；如果与已有已验证内容相似，优先融合整理。",
-        ),
-    ] = None,
-    analysis: Annotated[
-        str | None,
-        Field(
-            default=None,
-            description="project_record 必填，其他类型可选。用于保存已证实的原因判断、取舍依据和排查结论，以及为什么这样判断、为什么这么做；要留下后续可复用的思路。这里只允许写入已验证事实、用户明确实践过的操作，或能被文件、截图、日志、命令输出直接证明的结论，不要写怀疑方向、猜测性归因或未证实判断。",
-        ),
-    ] = None,
-    action_steps: Annotated[
-        str | None,
-        Field(
-            default=None,
-            description="project_record 必填，其他类型可选。用于保存真正解决问题时执行的关键步骤、命令、操作顺序或具体处理动作，不要堆无用流水过程。只写用户明确实践过的操作，或有文件、截图、日志、命令输出可直接证明的动作和结果；不要补写未经实践的建议性步骤。",
-        ),
-    ] = None,
-    validation_result: Annotated[
-        str | None,
-        Field(
-            default=None,
-            description="project_record 必填，其他类型可选。用于保存测试、验证、复现是否消失、验收结果等验证结论；默认应记录已经解决并验证过的问题。这里只写已验证结果或能被文件、截图、日志、命令输出直接证明的结论；不要补写未经验证的判断。",
-        ),
-    ] = None,
-    tags: Annotated[
-        TagListInput,
-        Field(
-            default=None,
-            description=(
-                "最终存储必有。推荐由 AI 传入标签数组；如果缺失，服务端会做基础兜底补全。"
-            ),
-            json_schema_extra={"examples": [["Quicker", "Windows", "故障修复"]]},
-        ),
-    ] = None,
-    source_paths: Annotated[
-        SourcePathListInput,
-        Field(
-            default=None,
-            description="可选。普通来源材料路径或链接列表，例如日志、网页、截图来源。",
-            json_schema_extra={"examples": [["C:\\Users\\ndir\\notes\\issue-log.md"]]},
-        ),
-    ] = None,
-    reference_doc_path: Annotated[
-        str | None,
-        Field(
-            default=None,
-            description=(
-                "可选。参考文档路径。仅当用户指定了现成文档让 AI 归档时填写，"
-                "不与 source_paths 混用。"
-            ),
-        ),
-    ] = None,
-) -> dict[str, Any]:
-    return save_record(
-        memory_kind="fact",
-        title=title,
-        detailed_summary=detailed_summary,
-        short_summary=short_summary,
-        problem_background=problem_background,
-        analysis=analysis,
-        action_steps=action_steps,
-        validation_result=validation_result,
-        tags=tags,
-        source_paths=source_paths,
-        reference_doc_path=reference_doc_path,
-    )
 
 
 class ChatDialogueMessageInput(BaseModel):
@@ -679,11 +475,11 @@ class ChatRawDialogueInput(BaseModel):
     metadata: dict[str, Any] | None = Field(default=None, description="可选。只保存、不参与向量化的会话级元信息。")
 
 
-# 对外暴露 save_chatEvent 工具，固定把当前写入保存成新的 chat_event 事件记忆。
-def save_chatEvent(
+# 对外暴露 save_conversation 工具，固定把当前写入保存成新的 conversation 会话记忆。
+def save_conversation(
     title: Annotated[
         str,
-        Field(description="必填。事件标题，用一句话概括这次会话事件。只写已验证事实、用户明确实践过的操作，或有直接证据支撑的结论；不要补写未经验证的推测、归因或建议。"),
+        Field(description="必填。会话标题，用一句话概括这次会话主题。只写已验证事实、用户明确实践过的操作，或有直接证据支撑的结论；不要补写未经验证的推测、归因或建议。"),
     ],
     short_summary: Annotated[
         str,
@@ -724,7 +520,7 @@ def save_chatEvent(
             description=(
                 "最终存储必有。推荐由 AI 传入标签数组；如果缺失，服务端会做基础兜底补全。"
             ),
-            json_schema_extra={"examples": [["chat_event", "long-term-memory-system", "会话记录"]]},
+            json_schema_extra={"examples": [["conversation", "long-term-memory-system", "会话记录"]]},
         ),
     ] = None,
     source_paths: Annotated[
@@ -747,142 +543,10 @@ def save_chatEvent(
     ] = None,
 ) -> dict[str, Any]:
     return save_record(
-        memory_kind="chat_event",
+        memory_kind="conversation",
         title=title,
         short_summary=short_summary,
         raw_dialogue=raw_dialogue.model_dump(exclude_none=True),
-        tags=tags,
-        source_paths=source_paths,
-        reference_doc_path=reference_doc_path,
-    )
-
-
-# 对外暴露 create_project 工具，固定创建一条 project_registry 项目摘要记忆。
-def create_project(
-    title: Annotated[
-        str,
-        Field(description="必填。项目名称，用一句话概括项目本身。标题会作为项目摘要检索文本的一部分。"),
-    ],
-    overview_summary: Annotated[
-        str,
-        Field(
-            description=(
-                "必填。项目整体概述。"
-                "它是 project_registry 的核心正文，会参与项目摘要的 embedding 和 field_record 生成。"
-                "这里只允许写入已验证事实、用户明确实践过的操作，或有直接证据支撑的结论。"
-            ),
-        ),
-    ],
-    tags: Annotated[
-        TagListInput,
-        Field(
-            default=None,
-            description="可选。项目标签数组，会和 title、overview_summary 一起参与检索文本拼接。",
-            json_schema_extra={"examples": [["long-term-memory-system", "SQLite", "项目升级"]]},
-        ),
-    ] = None,
-    source_paths: Annotated[
-        SourcePathListInput,
-        Field(
-            default=None,
-            description="可选。普通来源材料路径或链接列表，例如设计说明、任务文档、日志来源。",
-            json_schema_extra={"examples": [["C:\\Users\\ndir\\docs\\project-brief.md"]]},
-        ),
-    ] = None,
-    reference_doc_path: Annotated[
-        str | None,
-        Field(
-            default=None,
-            description="可选。参考文档路径。仅当用户明确指定了参考文档让 AI 归档时填写，不与 source_paths 混用。",
-        ),
-    ] = None,
-) -> dict[str, Any]:
-    return create_project_record(
-        title=title,
-        overview_summary=overview_summary,
-        tags=tags,
-        source_paths=source_paths,
-        reference_doc_path=reference_doc_path,
-    )
-
-
-# 对外暴露 save_project 工具，固定把问题记录挂到一个已存在的 project_id 下面。
-def save_project(
-    project_id: Annotated[
-        str,
-        Field(description="必填。已存在的 project_id；只有 project_registry 里存在的 id 才允许挂接项目问题。新项目通常是 projRegId-*，旧 proj-* / projRegisterMemId-* 也继续兼容。"),
-    ],
-    title: Annotated[
-        str,
-        Field(description="必填。问题记录标题，用一句话概括这次项目问题或子主题。"),
-    ],
-    short_summary: Annotated[
-        str,
-        Field(
-            description=(
-                "必填。用于嵌入检索的简短摘要，建议控制在一两句话内。"
-                "内容只应来自已验证事实、用户明确实践过的操作，或有直接证据支撑的结论。"
-            ),
-        ),
-    ],
-    detailed_summary: Annotated[
-        str,
-        Field(
-            description=(
-                "必填。AI 整理后的正式详细总结。"
-                "只允许写入已验证事实、用户明确实践过的操作，或能被文件、截图、日志、命令输出直接证明的结论。"
-            ),
-        ),
-    ],
-    problem_background: Annotated[
-        str,
-        Field(description="必填。问题背景、故障现象，以及这条项目问题为什么值得记录。"),
-    ],
-    analysis: Annotated[
-        str,
-        Field(description="必填。已证实的原因判断、取舍依据和排查结论；不要写怀疑方向或未证实归因。"),
-    ],
-    action_steps: Annotated[
-        str,
-        Field(description="必填。真正执行过的关键步骤、命令和操作顺序；不要补写未经实践的建议。"),
-    ],
-    validation_result: Annotated[
-        str,
-        Field(description="必填。测试、验证、复现是否消失或验收结果等已证实结论。"),
-    ],
-    tags: Annotated[
-        TagListInput,
-        Field(
-            default=None,
-            description="可选。项目问题标签数组；缺失时服务端会做基础兜底补全。",
-            json_schema_extra={"examples": [["SQLite", "schema", "long-term-memory-system"]]},
-        ),
-    ] = None,
-    source_paths: Annotated[
-        SourcePathListInput,
-        Field(
-            default=None,
-            description="可选。普通来源材料路径或链接列表，例如日志、网页、截图来源。",
-            json_schema_extra={"examples": [["C:\\Users\\ndir\\logs\\issue.log"]]},
-        ),
-    ] = None,
-    reference_doc_path: Annotated[
-        str | None,
-        Field(
-            default=None,
-            description="可选。参考文档路径。仅当用户明确指定了参考文档让 AI 归档时填写，不与 source_paths 混用。",
-        ),
-    ] = None,
-) -> dict[str, Any]:
-    return save_project_record(
-        project_id=project_id,
-        title=title,
-        short_summary=short_summary,
-        detailed_summary=detailed_summary,
-        problem_background=problem_background,
-        analysis=analysis,
-        action_steps=action_steps,
-        validation_result=validation_result,
         tags=tags,
         source_paths=source_paths,
         reference_doc_path=reference_doc_path,
@@ -893,26 +557,22 @@ def save_project(
 def update(
     id: Annotated[
         str,
-        Field(description="必填。要更新的目标记录 id，例如 pmem-xxxx。"),
+        Field(description="必填。要更新的目标记录 id，例如 convMemId-xxxx 或 eventMemId-xxxx。"),
     ],
     changes: Annotated[
         dict[str, Any],
         Field(
             description=(
                 "必填。要修改的字段键值对对象，只传要改的业务字段。"
-                "允许字段包括 title、short_summary、overview_summary、detailed_summary、raw_dialogue、"
-                "problem_background、analysis、action_steps、validation_result、"
-                "tags、source_paths、reference_doc_path。"
-                "raw_dialogue 只适用于 chat_event；修改时必须传完整结构化对象，不能传字符串、null 或空对象。"
+                "允许字段包括 title、short_summary、raw_dialogue、tags、source_paths、reference_doc_path。"
+                "修改 raw_dialogue 时必须传完整结构化对象，不能传字符串、null 或空对象。"
                 "应先通过 get_details_by_ids(full_dialogue=true) 读取全文；带 context 的只读上下文视图会被拒绝。"
-                "服务端会整体替换并重建这条会话的消息级 field_record；detailed_summary 不再适用于 chat_event。"
+                "服务端会整体替换并重建这条会话的消息级 field_record。"
                 "传入的业务字段值只应包含已验证事实、用户明确实践过的操作，或能被文件、截图、日志、命令输出直接证明的结论；"
                 "不要把未验证的推测、归因或建议写成更新内容。"
-                "project_id 不允许通过 update 修改。"
-                "记忆类型切换不再由 update 完成；如果要把 chat_event 调整成 project_record，应由调用方重新提炼内容后调用 save 新存，必要时再 delete 原记录。"
                 "如果与原记录或其他已有记录中的已验证内容相似，优先融合整理，不要重复补一条近似说法。"
             ),
-            json_schema_extra={"examples": [{"title": "更新后的标题", "analysis": "补充后的分析"}]},
+            json_schema_extra={"examples": [{"title": "更新后的标题", "short_summary": "更新后的摘要"}]},
         ),
     ],
 ) -> dict[str, Any]:
@@ -942,7 +602,7 @@ def search(
 ) -> dict[str, Any]:
     resolved_message_top_k = resolve_message_top_k(message_top_k)
     rebuild_state = load_rebuild_state()
-    resolved_top_k = 5 if top_k is None else max(1, min(int(top_k), MAX_TOP_K))
+    resolved_top_k = max(1, min(5 if top_k is None else int(top_k), MAX_TOP_K))
     rebuild_state_name = str(rebuild_state.get("state") or "").strip()
     if rebuild_state_name == "running":
         response = {
@@ -979,18 +639,18 @@ def search(
     }
 
 
-# 对外暴露详情读取工具；chat_event 默认返回只读上下文视图，显式请求才返回全文。
+# 对外暴露详情读取工具；conversation 默认返回只读上下文视图，显式请求才返回全文。
 def get_details_by_ids(
     ids: Annotated[
         list[str],
         Field(
-            description="必填。要读取的主记忆 id 数组，不接受消息 msg-* 或内部 fmem-* 作为详情定位。即使只查一条也传 ids=[\"eventMemId-xxxx\"]；只传 ids 默认读取聊天末尾预览。",
-            json_schema_extra={"examples": [["eventMemId-123456789abc", "factMemId-abcdef123456"]]},
+            description="必填。要读取的主记忆 id 数组，不接受消息 msg-* 或内部 fmem-* 作为详情定位。即使只查一条也传 ids=[\"convMemId-xxxx\"]；只传 ids 默认读取聊天末尾预览。",
+            json_schema_extra={"examples": [["convMemId-123456789abc", "eventMemId-abcdef123456"]]},
         ),
     ],
     matched_message_ids: Annotated[
         dict[str, list[str]] | None,
-        Field(description="可选。按主记忆 id 分组的消息 ID，键必须属于 ids；可根据 search 的评分选取部分消息，例如 {\"eventMemId-xxx\": [\"msg-1\", \"msg-2\"]}。消息 ID 不保证全库唯一；省略或空列表返回末尾预览，不自动沿用上次 search。"),
+        Field(description="可选。按主记忆 id 分组的消息 ID，键必须属于 ids；可根据 search 的评分选取部分消息，例如 {\"convMemId-xxx\": [\"msg-1\", \"msg-2\"]}。消息 ID 不保证全库唯一；省略或空列表返回末尾预览，不自动沿用上次 search。"),
     ] = None,
     full_dialogue: Annotated[
         bool,
@@ -1007,8 +667,8 @@ def delete_by_ids(
     ids: Annotated[
         list[str],
         Field(
-            description="必填。要删除的记录 id 数组。即使只删一条，也需要传 ids=[\"pmem-xxxx\"]。",
-            json_schema_extra={"examples": [["pmem-123456789abc", "pmem-abcdef123456"]]},
+            description="必填。要删除的记录 id 数组。即使只删一条，也需要传 ids=[\"convMemId-xxxx\"]。",
+            json_schema_extra={"examples": [["convMemId-123456789abc", "eventMemId-abcdef123456"]]},
         ),
     ],
 ) -> dict[str, Any]:

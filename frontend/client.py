@@ -73,15 +73,12 @@ class MemoryClient:
     async def call(self, name, values):
         values = dict(values)
         routes = {
-            "search": "search", "get_details_by_ids": "memories/details", "save_fact": "facts",
-            "save_chatEvent": "chat-events", "create_project": "projects", "delete_by_ids": "memories/batch-delete",
+            "search": "search", "get_details_by_ids": "memories/details",
+            "save_conversation": "conversations", "delete_by_ids": "memories/batch-delete",
         }
         if name == "update":
             record_id = values.pop("id")
             return await self.request("PATCH", "api/v1/memories/" + quote(record_id, safe=""), body=values)
-        if name == "save_project":
-            project_id = values.pop("project_id")
-            return await self.request("POST", "api/v1/projects/" + quote(project_id, safe="") + "/records", body=values)
         if name not in routes:
             raise ApiError("未知的业务操作。", code="UNKNOWN_OPERATION")
         return await self.request("POST", "api/v1/" + routes[name], body=values)

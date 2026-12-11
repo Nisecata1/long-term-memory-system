@@ -60,7 +60,7 @@ class ReadOptimizationTests(unittest.TestCase):
             'id': 'eventMemId-read-fixture',
             'created_at': '2026-01-01T00:00:00',
             'updated_at': '2026-01-02T00:00:00',
-            **utils.build_payload(memory_kind='chat_event', title='fixture title',
+            **utils.build_payload(memory_kind='conversation', title='fixture title',
                                   short_summary='fixture summary', raw_dialogue=raw,
                                   tags=['fixture'], validate_reference_doc_path=False),
         }
@@ -77,77 +77,52 @@ class ReadOptimizationTests(unittest.TestCase):
 
     def test_light_projections_match_complete_records_timeline_and_index_order(self) -> None:
         chat, dialogue_field = self.seed_chat(30)
-        registry_id = 'projRegId-differential-parent'
         times = {'created_at': '2026-03-01T08:00:00', 'updated_at': '2026-03-04T09:00:00'}
         paths = ['C:/本地会话/会话甲/transcript.jsonl', 'C:/资料/数据库设计.md']
-        registry = {
-            'id': registry_id, **times,
-            **utils.build_payload(
-                memory_kind='project_registry', title='数据库整理项目',
-                overview_summary='标题：数据库整理项目\n摘要：保留中文与项目关联的完整说明。',
-                tags=['中文标签', '数据库'], source_paths=paths,
-                reference_doc_path='C:/资料/项目说明.md', validate_reference_doc_path=False,
-            ),
-        }
-        project = {
-            'id': 'projMemId-differential-linked', **times,
-            **utils.build_payload(
-                memory_kind='project_record', title='读取边界改进',
-                short_summary='按用途查询', detailed_summary='完整记录保留项目编号和中文字段。',
-                problem_background='原文读取过多', analysis='按用途分离字段',
-                action_steps='保留存储接口', validation_result='字段与排序一致',
-                project_id=registry_id, tags=['优化', '中文标签'], source_paths=paths,
-                reference_doc_path='C:/资料/读取验证.md', validate_reference_doc_path=False,
-            ),
-        }
-        fact = {
-            'id': 'factMemId-differential-known',
+        known = {
+            'id': 'convMemId-differential-known',
             'created_at': times['created_at'], 'updated_at': '2026-03-05T10:00:00',
             **utils.build_payload(
-                memory_kind='fact', title='中文事实', short_summary='保留来源',
-                detailed_summary='事实详情和原始路径均应保持。',
-                tags=['事实', '中文标签'], source_paths=paths,
-                reference_doc_path='C:/资料/事实依据.md', validate_reference_doc_path=False,
+                memory_kind='conversation', title='读取边界改进', short_summary='按用途查询',
+                raw_dialogue={'schema_version': 1, 'messages': [
+                    {'message_id': 'm-1', 'role': 'user', 'content': '原文读取过多'},
+                    {'message_id': 'm-2', 'role': 'assistant', 'content': '按用途分离字段'},
+                ]},
+                tags=['优化', '中文标签'], source_paths=paths,
+                reference_doc_path='C:/资料/读取验证.md', validate_reference_doc_path=False,
             ),
         }
         # A legacy empty row is valid at the database level but must not acquire
         # an index entry merely because the optimized query now reads fewer fields.
         empty = {
-            **fact, 'id': 'factMemId-differential-empty', 'title': '', 'short_summary': '',
-            'detailed_summary': '', 'tags': [], 'source_paths': [],
+            **known, 'id': 'convMemId-differential-empty', 'title': '', 'short_summary': '',
+            'raw_dialogue': '', 'tags': [], 'source_paths': [],
             'reference_doc_path': '', 'retrieval_fields': [],
         }
         tags_field = utils.build_one_hot_field_record_entry(
-            source_memory_id=project['id'], source_field_name='tags',
-            field_value=project['tags'], created_at=times['created_at'], updated_at=times['updated_at'],
+            source_memory_id=known['id'], source_field_name='tags',
+            field_value=known['tags'], created_at=times['created_at'], updated_at='2026-03-05T10:00:00',
         )
         with closing(utils.get_sqlite_connection()) as connection:
-            utils.upsert_store_entries([registry, project, fact, empty, tags_field], connection=connection)
+            utils.upsert_store_entries([known, empty, tags_field], connection=connection)
             connection.commit()
 
-        ids = [project['id'], chat['id'], registry_id, fact['id'], dialogue_field['id'], tags_field['id'], empty['id']]
-        requested = [*ids, project['id'], 'missing-differential-record']
+        ids = [known['id'], chat['id'], dialogue_field['id'], tags_field['id'], empty['id']]
+        requested = [*ids, known['id'], 'missing-differential-record']
         complete = utils.fetch_store_entries_by_ids(requested)
         lightweight = utils.fetch_search_entries_by_ids(requested)
         self.assertEqual([record['id'] for record in complete], ids)
         self.assertEqual([record['id'] for record in lightweight], ids)
         for original, projected in zip(complete, lightweight):
             with self.subTest(memory_kind=original['memory_kind'], record_id=original['id']):
-                excluded = {'raw_dialogue'} if original['memory_kind'] == 'chat_event' else set()
+                excluded = {'raw_dialogue'} if original['memory_kind'] == 'conversation' else set()
                 self.assertEqual(
                     {key: value for key, value in original.items() if key not in excluded},
                     {key: value for key, value in projected.items() if key not in excluded},
                 )
         by_id = {record['id']: record for record in lightweight}
-        self.assertEqual(by_id[project['id']]['project_id'], registry_id)
-        self.assertEqual(by_id[registry_id]['project_id'], registry_id)
-        self.assertEqual(
-            by_id[registry_id]['short_summary'],
-            utils.build_short_summary(registry['title'], registry['overview_summary']),
-        )
-        self.assertTrue(by_id[registry_id]['short_summary'])
-        self.assertEqual(by_id[project['id']]['source_paths'], paths)
-        self.assertEqual(by_id[tags_field['id']]['tags'], project['tags'])
+        self.assertEqual(by_id[known['id']]['source_paths'], paths)
+        self.assertEqual(by_id[tags_field['id']]['tags'], known['tags'])
 
         with patch.object(utils, 'now_iso', return_value='2026-10-29T12:34:56'):
             expected_timeline = utils.build_timeline_markdown(complete)
@@ -274,7 +249,7 @@ class ReadOptimizationTests(unittest.TestCase):
             connection = original_connect(*args, **kwargs)
 
             def authorize(action, table, column, database, source):
-                if action == sqlite3.SQLITE_READ and table == 'chat_events' and column == 'raw_dialogue':
+                if action == sqlite3.SQLITE_READ and table == 'conversations' and column == 'raw_dialogue':
                     denied.append((table, column))
                     return sqlite3.SQLITE_DENY
                 return sqlite3.SQLITE_OK

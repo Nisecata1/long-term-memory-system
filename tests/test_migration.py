@@ -26,7 +26,7 @@ class MigrationIntegrationTests(unittest.TestCase):
             from mongo_store import MongoMemoryStore
             policy=utils.get_memory_store().policy
             sql=SQLiteMemoryStore(source,policy)
-            entry={'id':'eventMemId-original','memory_kind':'chat_event','created_at':'2020-01-01','updated_at':'2020-01-02',
+            entry={'id':'eventMemId-original','memory_kind':'conversation','created_at':'2020-01-01','updated_at':'2020-01-02',
                 'title':'原始标题','short_summary':'摘要','tags':['原始'],'source_paths':[],'reference_doc_path':'','retrieval_fields':['title'],
                 'raw_dialogue':{'schema_version':1,'metadata':{'session_id':'same-source'},'messages':[
                     {'message_id':'m-1','role':'user','content':'原始正文\n第二行','metadata':{'nested':[1,True]}},
@@ -54,9 +54,9 @@ class MigrationIntegrationTests(unittest.TestCase):
                     self.assertEqual(len(pending),1)
                     execute('--resume-pending')
                     self.assertEqual(client[name].chat_messages.count_documents({}),2)
-                    migrated=client[name].chat_events.find_one({'_id':entry['id']})
+                    migrated=client[name].conversations.find_one({'_id':entry['id']})
                     self.assertEqual(migrated['session_id'],'same-source')
-                    self.assertIn('session_id_1',client[name].chat_events.index_information())
+                    self.assertIn('session_id_1',client[name].conversations.index_information())
                     self.assertEqual(client[name].memory_registry.count_documents({}),1)
                     self.assertEqual(json.loads((run/'state.json').read_text(encoding='utf8'))['status'],'complete')
                     target=directory/'rollback/memory.db';execute('--export-sqlite',target)

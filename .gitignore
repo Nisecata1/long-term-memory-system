@@ -17,3 +17,10 @@ output/
 .playwright-cli/
 wal/*
 !wal/Write-Ahead Logging文件放这个文件夹里.txt
+
+# Runtime state for the instance's editable configuration.
+*.yaml.edit.lock
+*.yaml.change.json
+*.yaml.listen.json
+*.yaml.reindex.json
+*.yaml.directories.json

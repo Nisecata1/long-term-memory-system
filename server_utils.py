@@ -50,12 +50,10 @@ from memory_store import (
     DETAIL_MEMORY_KIND_BY_ID_PREFIX,
     DETAIL_TABLE_BY_MEMORY_KIND,
     PUBLIC_MEMORY_VIEW,
+    SQLITE_CONVERSATION_DETAIL_COLUMNS,
     SQLITE_ENTRY_COLUMNS,
     SQLITE_ENTRY_ORDER_BY,
     SQLITE_FIELD_RECORD_COLUMNS,
-    SQLITE_LIGHT_DETAIL_COLUMNS,
-    SQLITE_PROJECT_DETAIL_COLUMNS,
-    SQLITE_PROJECT_REGISTRY_COLUMNS,
     SQLITE_REBUILD_BATCH_SIZE,
     SQLITE_REGISTRY_COLUMNS,
     SQLITE_SCHEMA_VERSION,
@@ -95,6 +93,11 @@ def load_project_config() -> dict[str, Any]:
     with CONFIG_PATH.open("r", encoding="utf-8") as handle:
         raw_config = yaml.safe_load(handle) or {}
 
+    return validate_project_config(raw_config)
+
+
+def validate_project_config(raw_config: dict[str, Any]) -> dict[str, Any]:
+    """Validate and normalize a complete configuration without activating it."""
     if not isinstance(raw_config, dict):
         raise RuntimeError(f"{CONFIG_PATH.name} must contain a top-level object.")
 
@@ -200,15 +203,21 @@ def load_project_config() -> dict[str, Any]:
     )
 
     # 第六阶段：解析检索文本拼接规则和 search 结果裁剪规则，保证字段列表和标签映射彼此一致。
-    chat_event_chunk_max_tokens = int(retrieval_config.get("chat_event_chunk_max_tokens") or 0)
-    chat_event_chunk_overlap_tokens = int(retrieval_config.get("chat_event_chunk_overlap_tokens") or 0)
-    if chat_event_chunk_max_tokens <= 0:
+    raw_chunk_max = retrieval_config.get("conversation_chunk_max_tokens")
+    if raw_chunk_max is None:
+        raw_chunk_max = retrieval_config.get("chat_event_chunk_max_tokens")
+    raw_chunk_overlap = retrieval_config.get("conversation_chunk_overlap_tokens")
+    if raw_chunk_overlap is None:
+        raw_chunk_overlap = retrieval_config.get("chat_event_chunk_overlap_tokens")
+    conversation_chunk_max_tokens = int(raw_chunk_max or 0)
+    conversation_chunk_overlap_tokens = int(raw_chunk_overlap or 0)
+    if conversation_chunk_max_tokens <= 0:
         raise RuntimeError(
-            f"retrieval.chat_event_chunk_max_tokens in {CONFIG_PATH.name} must be a positive integer."
+            f"retrieval.conversation_chunk_max_tokens in {CONFIG_PATH.name} must be a positive integer."
         )
-    if chat_event_chunk_overlap_tokens < 0 or chat_event_chunk_overlap_tokens >= chat_event_chunk_max_tokens:
+    if conversation_chunk_overlap_tokens < 0 or conversation_chunk_overlap_tokens >= conversation_chunk_max_tokens:
         raise RuntimeError(
-            f"retrieval.chat_event_chunk_overlap_tokens in {CONFIG_PATH.name} must be non-negative and smaller than chat_event_chunk_max_tokens."
+            f"retrieval.conversation_chunk_overlap_tokens in {CONFIG_PATH.name} must be non-negative and smaller than conversation_chunk_max_tokens."
         )
 
     field_candidates = retrieval_config.get("field_candidates")
@@ -263,8 +272,8 @@ def load_project_config() -> dict[str, Any]:
         "message_score_gap": message_score_gap,
         "return_message_num": return_message_num,
         "message_top_k": message_top_k,
-        "chat_event_chunk_max_tokens": chat_event_chunk_max_tokens,
-        "chat_event_chunk_overlap_tokens": chat_event_chunk_overlap_tokens,
+        "conversation_chunk_max_tokens": conversation_chunk_max_tokens,
+        "conversation_chunk_overlap_tokens": conversation_chunk_overlap_tokens,
         "retrieval_field_candidates": normalized_field_candidates,
         "field_labels": normalized_field_labels,
         "search_result_fields": normalized_search_fields,
@@ -328,8 +337,8 @@ SEARCH_MIN_SIMILARITY = PROJECT_CONFIG["min_similarity"]  # 实体级最低相�
 MESSAGE_SCORE_GAP = PROJECT_CONFIG["message_score_gap"]
 RETURN_MESSAGE_NUM = PROJECT_CONFIG["return_message_num"]
 MESSAGE_TOP_K = PROJECT_CONFIG["message_top_k"]
-CHAT_EVENT_CHUNK_MAX_TOKENS = PROJECT_CONFIG["chat_event_chunk_max_tokens"]
-CHAT_EVENT_CHUNK_OVERLAP_TOKENS = PROJECT_CONFIG["chat_event_chunk_overlap_tokens"]
+CONVERSATION_CHUNK_MAX_TOKENS = PROJECT_CONFIG["conversation_chunk_max_tokens"]
+CONVERSATION_CHUNK_OVERLAP_TOKENS = PROJECT_CONFIG["conversation_chunk_overlap_tokens"]
 TAG_FALLBACK_LIMIT = PROJECT_CONFIG["tag_fallback_limit"]  # 服务端兜底标签的最大数量。
 SHORT_SUMMARY_MAX_LENGTH = PROJECT_CONFIG["short_summary_max_length"]  # 自动生成简短摘要时的最大字符数。
 RETRIEVAL_FIELD_CANDIDATES = PROJECT_CONFIG["retrieval_field_candidates"]  # 统一的检索文本候选字段顺序。
@@ -337,8 +346,8 @@ RETRIEVAL_FIELD_SIGNATURE = "|".join(RETRIEVAL_FIELD_CANDIDATES)  # 当前检索
 FIELD_RECORD_DERIVATION_SIGNATURE = (
     "chat_dialogue_v1"
     f"|roles=user,assistant"
-    f"|chunk_max={CHAT_EVENT_CHUNK_MAX_TOKENS}"
-    f"|chunk_overlap={CHAT_EVENT_CHUNK_OVERLAP_TOKENS}"
+    f"|chunk_max={CONVERSATION_CHUNK_MAX_TOKENS}"
+    f"|chunk_overlap={CONVERSATION_CHUNK_OVERLAP_TOKENS}"
 )
 FIELD_LABELS = PROJECT_CONFIG["field_labels"]  # 检索文本拼接时使用的人类可读字段标签。
 MEMORY_KIND_VALUES = PROJECT_CONFIG["memory_kind_values"]  # 允许的记忆类型枚举值。
@@ -347,14 +356,7 @@ SEARCH_RESULT_FIELDS = PROJECT_CONFIG["search_result_fields"]  # search 默认�
 UPDATE_ALLOWED_FIELDS = (
     "title",
     "short_summary",
-    "overview_summary",
-    "detailed_summary",
     "raw_dialogue",
-    "problem_background",
-    "analysis",
-    "action_steps",
-    "validation_result",
-    "project_id",
     "tags",
     "source_paths",
     "reference_doc_path",
@@ -367,52 +369,20 @@ UPDATE_SYSTEM_FIELDS = (
 )  # update 禁止直接修改的系统字段。
 UPDATE_LIST_FIELDS = {"tags", "source_paths"}  # update 中只能用 [] 清空的列表字段。
 UPDATE_NULL_CLEARABLE_FIELDS = {
-    "problem_background",
-    "analysis",
-    "action_steps",
-    "validation_result",
     "reference_doc_path",
 }  # update 中允许用 null 清空的可空文本字段。
-PUBLIC_MEMORY_KIND_VALUES = (
-    "project_record",
-    "chat_event",
-    "fact",
-    "project_registry",
-)  # 对外工具允许创建或更新到的公共记忆类型。
+PUBLIC_MEMORY_KIND_VALUES = ("conversation",)  # 对外工具允许创建或更新到的公共记忆类型。
 INTERNAL_MEMORY_KIND_VALUES = ("field_record",)  # 只允许服务端内部派生的字段级记忆类型。
 FIELD_RECORD_CANDIDATE_FIELDS = (
     "title",
     "short_summary",
-    "overview_summary",
-    "problem_background",
-    "analysis",
-    "action_steps",
-    "validation_result",
-    "detailed_summary",
     "tags",
     "reference_doc_path",
 )  # 自动拆成 field_record 的字段范围；不含 source_paths，避免把来源证明字段变成主要语义噪音。
-CHAT_EVENT_DIALOGUE_FIELD_NAME = "raw_dialogue"
-SUPPORTED_FIELD_RECORD_SOURCE_FIELDS = (*FIELD_RECORD_CANDIDATE_FIELDS, CHAT_EVENT_DIALOGUE_FIELD_NAME)
+CONVERSATION_DIALOGUE_FIELD_NAME = "raw_dialogue"
+SUPPORTED_FIELD_RECORD_SOURCE_FIELDS = (*FIELD_RECORD_CANDIDATE_FIELDS, CONVERSATION_DIALOGUE_FIELD_NAME)
 CHAT_DIALOGUE_SCHEMA_VERSION = 1
 CHAT_DIALOGUE_ROLES = ("user", "assistant")
-FACT_RETRIEVAL_FIELD_CANDIDATES = (
-    "title",
-    "short_summary",
-    "detailed_summary",
-    "tags",
-    "reference_doc_path",
-)  # fact 的检索文本优先保留稳定事实正文，不沿用项目经验的字段拼接偏好。
-PROJECT_REGISTRY_RETRIEVAL_FIELD_CANDIDATES = (
-    "title",
-    "overview_summary",
-    "tags",
-)  # project_registry 只围绕项目名、项目整体概述和标签做召回，避免把时间和路径字段变成噪音。
-PROJECT_REGISTRY_FIELD_RECORD_CANDIDATE_FIELDS = (
-    "title",
-    "overview_summary",
-    "tags",
-)  # project_registry 只把这 3 个字段拆成 field_record，避免生成无意义的 short_summary 或路径子记录。
 MATCHED_FIELDS_LIMIT = 3  # search 返回的 matched_fields 最多保留 3 个，避免结果对象膨胀。
 BACKGROUND_REBUILD_MODE = "background_full_rebuild"  # 后台全量重建的固定模式名。
 REBUILD_STALE_GRACE_SECONDS = 30.0  # 跨 stdio 进程读取 running 状态时，给刚启动的 worker 留出同步窗口。
@@ -420,13 +390,9 @@ _BACKGROUND_REBUILD_LOCK = threading.Lock()  # 同一进程内的后台重建串
 _BACKGROUND_REBUILD_THREAD: threading.Thread | None = None  # 当前进程里正在运行的后台重建线程引用。
 _SQLITE_INIT_LOCK = threading.Lock()  # 同一进程内串行初始化 SQLite，避免首次启动时重复建表或重复迁移。
 
-# 类型声明上这是 Literal[...]，也就是“只允许固定几个字符串字面量”的类型；运行时拿到的数据类型仍然是 str，例如 "fact"。
-# 对外 save / update 这类工具里的 memory_kind 只能传 "project_record"、"chat_event" 或 "fact"；最终进代码时就是这三个字符串之一，不是别的对象类型。
-MemoryKind = Literal["project_record", "chat_event", "fact"]
+MemoryKind = Literal["conversation"]
 
-# 类型声明上这是 Literal[...]，表示主数据实际允许保存的记忆类型全集；运行时仍然是 str，例如 "field_record"。
-# 它和上面的 MemoryKind 不同：MemoryKind 面向工具层输入，StoredMemoryKind 面向主数据与内部派生记录，所以额外包含内部类型 "field_record"。
-StoredMemoryKind = Literal["project_record", "chat_event", "fact", "project_registry", "field_record"]
+StoredMemoryKind = Literal["conversation", "field_record"]
 
 # TagListInput 是 save.tags 的参数类型别名: 声明层写成 Annotated[list[str] | None, BeforeValidator(...)]，运行时最终拿到的还是 list[str] 或 None，
 # BeforeValidator 会先把 "rag, mcp"、'["rag", "mcp"]' 这类字符串输入整理成 list[str]。
@@ -617,16 +583,6 @@ def create_split_sqlite_schema_objects(connection: sqlite3.Connection) -> None:
     return get_memory_store().create_split_sqlite_schema_objects(unwrap_connection(connection))
 
 
-# 把现有 schema v2 就地升级到 v3；这里只补 project_registry 物理表和 project_records.project_id，不动旧 project_record 内容。
-def migrate_sqlite_schema_v2_to_v3(connection: sqlite3.Connection) -> None:
-    return get_memory_store().migrate_sqlite_schema_v2_to_v3(unwrap_connection(connection))
-
-
-# 把 schema v3 的 chat_event 正文复制到 raw_dialogue；旧列保留为物理兼容占位，不再进入当前业务视图。
-def migrate_sqlite_schema_v3_to_v4(connection: sqlite3.Connection) -> None:
-    return get_memory_store().migrate_sqlite_schema_v3_to_v4(unwrap_connection(connection))
-
-
 # 在 SQLite 中初始化当前分表 schema；这里只接管空库或已经切到分表版本的数据库文件。
 def initialize_sqlite_schema(connection: sqlite3.Connection) -> None:
     return get_memory_store().initialize_sqlite_schema(unwrap_connection(connection))
@@ -718,16 +674,6 @@ def fetch_store_entry_by_id(record_id: str) -> dict[str, Any] | None:
     return get_memory_store().fetch_store_entry_by_id(record_id)
 
 
-# 按项目标题读取 project_registry；create_project 用它挡住重复项目名。
-def fetch_project_registry_entry_by_title(title: str) -> dict[str, Any] | None:
-    return get_memory_store().fetch_project_registry_entry_by_title(title)
-
-
-# 判断某个 project_registry 下面是否仍挂着项目问题；delete_by_ids 会先用它挡住误删。
-def project_registry_has_project_records(project_id: str) -> bool:
-    return get_memory_store().project_registry_has_project_records(project_id)
-
-
 
 
 
@@ -799,7 +745,7 @@ def build_dialogue_context(dialogue: Any, matched_message_ids: list[str] | None=
     return memory_domain.build_dialogue_context(dialogue, matched_message_ids, return_message_num=RETURN_MESSAGE_NUM)
 
 
-# 结构化对话是 chat_event 的主数据；legacy 字符串只允许内部兼容读取，不能再从新接口写入。
+# 结构化对话是 conversation 的主数据；legacy 字符串只允许内部兼容读取，不能再从新接口写入。
 def normalize_raw_dialogue(value: Any, *, allow_legacy: bool=False) -> str | dict[str, Any]:
     return memory_domain.normalize_raw_dialogue(value, allow_legacy=allow_legacy, schema_version=CHAT_DIALOGUE_SCHEMA_VERSION, roles=CHAT_DIALOGUE_ROLES)
 
@@ -901,9 +847,7 @@ def resolve_record_timestamp(value: str | None, fallback: str | None = None) -> 
 def normalize_memory_kind(value: str | None) -> StoredMemoryKind:
     normalized = collapse_text(value)
     if normalized not in MEMORY_KIND_VALUES:
-        raise ValueError(
-            "memory_kind must be one of 'project_record', 'chat_event', 'fact', 'project_registry' or 'field_record'"
-        )
+        raise ValueError("memory_kind must be one of 'conversation' or 'field_record'")
     return normalized  # type: ignore[return-value]
 
 
@@ -915,41 +859,10 @@ def is_field_record_entry(entry: dict[str, Any]) -> bool:
 
 # 按主记忆类型返回允许 update 的业务字段集合；memory_service.py 先校验补丁，再决定是否重建 payload。
 def get_update_allowed_fields_for_memory_kind(memory_kind: str) -> tuple[str, ...]:
-    normalized_memory_kind = str(memory_kind or "").strip()
-    if normalized_memory_kind == "project_record":
-        return (
-            "title",
-            "short_summary",
-            "detailed_summary",
-            "problem_background",
-            "analysis",
-            "action_steps",
-            "validation_result",
-            "tags",
-            "source_paths",
-            "reference_doc_path",
-        )
-    if normalized_memory_kind == "project_registry":
-        return (
-            "title",
-            "overview_summary",
-            "tags",
-            "source_paths",
-            "reference_doc_path",
-        )
-    if normalized_memory_kind == "chat_event":
-        return (
-            "title",
-            "short_summary",
-            "raw_dialogue",
-            "tags",
-            "source_paths",
-            "reference_doc_path",
-        )
     return (
         "title",
         "short_summary",
-        "detailed_summary",
+        "raw_dialogue",
         "tags",
         "source_paths",
         "reference_doc_path",
@@ -975,33 +888,12 @@ def validate_update_changes_for_entry(source_entry: dict[str, Any], changes: dic
 
 # 按主记忆类型返回这一类记录真正应该拆成 field_record 的字段范围。
 def get_field_record_candidate_fields_for_memory_kind(memory_kind: str) -> tuple[str, ...]:
-    normalized_memory_kind = str(memory_kind or "").strip()
-    if normalized_memory_kind == "project_registry":
-        return PROJECT_REGISTRY_FIELD_RECORD_CANDIDATE_FIELDS
-    excluded_fields = {"overview_summary"}
-    if normalized_memory_kind == "chat_event":
-        excluded_fields.add("detailed_summary")
-    return tuple(
-        field_name
-        for field_name in FIELD_RECORD_CANDIDATE_FIELDS
-        if field_name not in excluded_fields
-    )
+    return FIELD_RECORD_CANDIDATE_FIELDS
 
 
 # 按主记忆类型返回真正参与 embedding 文本拼接的字段范围。
 def get_retrieval_field_candidates_for_memory_kind(memory_kind: str) -> tuple[str, ...]:
-    normalized_memory_kind = str(memory_kind or "").strip()
-    if normalized_memory_kind == "fact":
-        return FACT_RETRIEVAL_FIELD_CANDIDATES
-    if normalized_memory_kind == "project_registry":
-        return PROJECT_REGISTRY_RETRIEVAL_FIELD_CANDIDATES
     return tuple(RETRIEVAL_FIELD_CANDIDATES)
-
-
-# 生成项目注册表的稳定 id；create_project 会先调这里拿到 projRegId- 前缀 id，
-# 再把它同时写进 project_registry.id、project_id 和 memory_registry，旧 proj-* / projRegisterMemId-* 继续只作为历史兼容格式保留。
-def build_project_id() -> str:
-    return f"projRegId-{hashlib.sha256(f'{now_iso()}|{time.time_ns()}'.encode('utf-8')).hexdigest()[:12]}"
 
 
 # 从整库记录里筛出对外可见的主记忆；它服务于时间线、search 折叠回源、total_entries 统计等链路。
@@ -1051,23 +943,17 @@ def extract_tag_candidates(text: str) -> list[str]:
 # 当调用方没有提供标签时，按“AI 优先、服务端兜底”的原则生成基础标签。
 def build_fallback_tags(memory_kind: StoredMemoryKind, title: str, detailed_summary: str) -> list[str]:
     generated: list[str] = []
-    if memory_kind == "project_record":
-        generated.append("project-record")
-    elif memory_kind == "chat_event":
-        generated.append("chat-event")
-    elif memory_kind == "fact":
-        generated.append("fact")
-    elif memory_kind == "project_registry":
-        generated.append("project-registry")
+    if memory_kind == "conversation":
+        generated.append("conversation")
     else:
         generated.append("field-record")
 
     for token in extract_tag_candidates(f"{title}\n{detailed_summary}"):
+        if len(generated) >= TAG_FALLBACK_LIMIT:
+            break
         if token in generated:
             continue
         generated.append(token)
-        if len(generated) >= TAG_FALLBACK_LIMIT:
-            break
 
     return generated
 
@@ -1114,7 +1000,7 @@ def split_dialogue_message_content(
     model_path: str,
 ) -> list[str]:
     model_max_tokens = resolve_embedding_model_max_tokens(tokenizer, model_path)
-    effective_max_tokens = min(CHAT_EVENT_CHUNK_MAX_TOKENS, model_max_tokens)
+    effective_max_tokens = min(CONVERSATION_CHUNK_MAX_TOKENS, model_max_tokens)
     try:
         special_token_count = int(tokenizer.num_special_tokens_to_add(pair=False))
     except (AttributeError, TypeError, ValueError):
@@ -1125,17 +1011,17 @@ def split_dialogue_message_content(
     content_token_limit = effective_max_tokens - special_token_count - len(prefix_token_ids)
     if content_token_limit <= 0:
         raise RuntimeError(
-            "chat_event_chunk_max_tokens is too small for the current tokenizer's role prefix and special tokens"
+            "conversation_chunk_max_tokens is too small for the current tokenizer's role prefix and special tokens"
         )
-    if CHAT_EVENT_CHUNK_OVERLAP_TOKENS >= content_token_limit:
+    if CONVERSATION_CHUNK_OVERLAP_TOKENS >= content_token_limit:
         raise RuntimeError(
-            "chat_event_chunk_overlap_tokens must be smaller than the effective dialogue content token limit"
+            "conversation_chunk_overlap_tokens must be smaller than the effective dialogue content token limit"
         )
     if len(content_token_ids) <= content_token_limit:
         return [content]
 
     chunks: list[str] = []
-    step = content_token_limit - CHAT_EVENT_CHUNK_OVERLAP_TOKENS
+    step = content_token_limit - CONVERSATION_CHUNK_OVERLAP_TOKENS
     for start_index in range(0, len(content_token_ids), step):
         chunk_token_ids = content_token_ids[start_index : start_index + content_token_limit]
         if not chunk_token_ids:
@@ -1195,11 +1081,6 @@ def build_one_hot_field_record_entry(
         "memory_kind": "field_record",
         "title": "",
         "short_summary": "",
-        "problem_background": "",
-        "analysis": "",
-        "action_steps": "",
-        "validation_result": "",
-        "detailed_summary": "",
         "raw_dialogue": "",
         "tags": [],
         "source_paths": [],
@@ -1225,7 +1106,7 @@ def build_chat_dialogue_field_record_entries(
     tokenizer: Any,
     model_path: str,
 ) -> list[dict[str, Any]]:
-    if str(source_entry.get("memory_kind") or "").strip() != "chat_event":
+    if str(source_entry.get("memory_kind") or "").strip() != "conversation":
         return []
     raw_dialogue = source_entry.get("raw_dialogue")
     if not isinstance(raw_dialogue, dict):
@@ -1233,7 +1114,7 @@ def build_chat_dialogue_field_record_entries(
 
     source_memory_id = str(source_entry.get("id") or "").strip()
     if not source_memory_id:
-        raise ValueError("chat_event dialogue field records require a source memory id")
+        raise ValueError("conversation dialogue field records require a source memory id")
     raw_messages = raw_dialogue.get("messages")
     if not isinstance(raw_messages, list):
         raise ValueError("structured raw_dialogue must contain a messages array")
@@ -1303,18 +1184,13 @@ def build_chat_dialogue_field_record_entry(
         "memory_kind": "field_record",
         "title": "",
         "short_summary": "",
-        "problem_background": "",
-        "analysis": "",
-        "action_steps": "",
-        "validation_result": "",
-        "detailed_summary": "",
         "raw_dialogue": "",
         "tags": [],
         "source_paths": [],
         "reference_doc_path": "",
-        "retrieval_fields": [CHAT_EVENT_DIALOGUE_FIELD_NAME],
+        "retrieval_fields": [CONVERSATION_DIALOGUE_FIELD_NAME],
         "source_memory_id": source_memory_id,
-        "source_field_name": CHAT_EVENT_DIALOGUE_FIELD_NAME,
+        "source_field_name": CONVERSATION_DIALOGUE_FIELD_NAME,
         "source_field_value_text": f"{role}: {content}",
         "source_field_value_json": dump_field_record_value_json(normalized_segment_payload),
         "created_at": created_at,
@@ -1359,7 +1235,7 @@ def build_retrieval_fields(entry: dict[str, Any]) -> list[str]:
         source_field_name = str(entry.get("source_field_name") or "").strip()
         if source_field_name not in SUPPORTED_FIELD_RECORD_SOURCE_FIELDS:
             return []
-        if source_field_name == CHAT_EVENT_DIALOGUE_FIELD_NAME:
+        if source_field_name == CONVERSATION_DIALOGUE_FIELD_NAME:
             return [source_field_name] if collapse_text(entry.get("source_field_value_text")) else []
         field_value = resolve_field_record_value(entry, source_field_name)
         return [source_field_name] if field_value else []
@@ -1383,7 +1259,7 @@ def build_retrieval_text(entry: dict[str, Any]) -> str:
         source_field_name = str(entry.get("source_field_name") or "").strip()
         if source_field_name not in SUPPORTED_FIELD_RECORD_SOURCE_FIELDS:
             return ""
-        if source_field_name == CHAT_EVENT_DIALOGUE_FIELD_NAME:
+        if source_field_name == CONVERSATION_DIALOGUE_FIELD_NAME:
             return str(entry.get("source_field_value_text") or "")
         field_value = resolve_field_record_value(entry, source_field_name)
         if isinstance(field_value, list):
@@ -1430,36 +1306,23 @@ def preview_text(value: str | None, limit: int = 160) -> str:
 def build_payload(
     memory_kind: str,
     title: str,
-    detailed_summary: str | None = None,
     short_summary: str | None = None,
     raw_dialogue: Any = None,
-    overview_summary: str | None = None,
-    problem_background: str | None = None,
-    analysis: str | None = None,
-    action_steps: str | None = None,
-    validation_result: str | None = None,
-    project_id: str | None = None,
     tags: list[str] | str | None = None,
     source_paths: list[str] | str | None = None,
     reference_doc_path: str | None = None,
-    strict_project_requirements: bool = True,
     require_short_summary: bool = True,
     validate_reference_doc_path: bool = True,
     allow_legacy_raw_dialogue: bool = False,
 ) -> dict[str, Any]:
     resolved_memory_kind = normalize_memory_kind(memory_kind)
+    if resolved_memory_kind != "conversation":
+        raise ValueError("memory_kind must be 'conversation'")
     resolved_title = collapse_text(title)
-    resolved_overview_summary = normalize_text_block(overview_summary)
-    resolved_problem_background = normalize_text_block(problem_background)
-    resolved_analysis = normalize_text_block(analysis)
-    resolved_action_steps = normalize_text_block(action_steps)
-    resolved_validation_result = normalize_text_block(validation_result)
-    resolved_detailed_summary = normalize_text_block(detailed_summary)
     resolved_raw_dialogue = normalize_raw_dialogue(
         raw_dialogue,
         allow_legacy=allow_legacy_raw_dialogue,
     )
-    resolved_project_id = collapse_text(project_id)
     resolved_source_paths = normalize_source_paths(coerce_source_path_list_input(source_paths))
     resolved_reference_doc_path = resolve_reference_doc_path(
         reference_doc_path,
@@ -1469,71 +1332,29 @@ def build_payload(
 
     if not resolved_title:
         raise ValueError("title is required")
-    if resolved_memory_kind == "project_registry":
-        if not resolved_overview_summary:
-            raise ValueError("overview_summary is required for project_registry")
-    elif resolved_memory_kind == "chat_event":
-        if not resolved_raw_dialogue:
-            raise ValueError("raw_dialogue is required for chat_event")
-        if require_short_summary and not collapse_text(short_summary):
-            raise ValueError("short_summary is required")
-        resolved_detailed_summary = ""
-    else:
-        if not resolved_detailed_summary:
-            raise ValueError("detailed_summary is required")
-        if require_short_summary and not collapse_text(short_summary):
-            raise ValueError("short_summary is required")
-    if resolved_memory_kind == "project_record" and strict_project_requirements:
-        if not resolved_problem_background:
-            raise ValueError("problem_background is required for project_record")
-        if not resolved_analysis:
-            raise ValueError("analysis is required for project_record")
-        if not resolved_action_steps:
-            raise ValueError("action_steps is required for project_record")
-        if not resolved_validation_result:
-            raise ValueError("validation_result is required for project_record")
+    if not resolved_raw_dialogue:
+        raise ValueError("raw_dialogue is required for conversation")
+    if require_short_summary and not collapse_text(short_summary):
+        raise ValueError("short_summary is required")
 
-    if resolved_memory_kind == "project_registry":
-        resolved_short_summary = build_short_summary(
-            title=resolved_title,
-            detailed_summary=resolved_overview_summary,
-        )
-    elif resolved_memory_kind == "chat_event":
-        resolved_short_summary = build_short_summary(
-            title=resolved_title,
-            detailed_summary="",
-            short_summary=short_summary,
-        )
-    else:
-        resolved_short_summary = build_short_summary(
-            title=resolved_title,
-            detailed_summary=resolved_detailed_summary,
-            short_summary=short_summary,
-        )
+    resolved_short_summary = build_short_summary(
+        title=resolved_title,
+        detailed_summary="",
+        short_summary=short_summary,
+    )
 
     if not resolved_tags:
-        tag_summary = resolved_short_summary if resolved_memory_kind == "chat_event" else resolved_detailed_summary
         resolved_tags = build_fallback_tags(
             memory_kind=resolved_memory_kind,
             title=resolved_title,
-            detailed_summary=tag_summary,
+            detailed_summary=resolved_short_summary,
         )
-
-    if resolved_memory_kind == "project_registry":
-        resolved_detailed_summary = resolved_overview_summary
 
     payload = {
         "memory_kind": resolved_memory_kind,
         "title": resolved_title,
         "short_summary": resolved_short_summary,
-        "overview_summary": resolved_overview_summary if resolved_memory_kind == "project_registry" else "",
-        "problem_background": resolved_problem_background,
-        "analysis": resolved_analysis,
-        "action_steps": resolved_action_steps,
-        "validation_result": resolved_validation_result,
-        "detailed_summary": resolved_detailed_summary,
-        "raw_dialogue": resolved_raw_dialogue if resolved_memory_kind == "chat_event" else "",
-        "project_id": resolved_project_id if resolved_memory_kind in {"project_record", "project_registry"} else "",
+        "raw_dialogue": resolved_raw_dialogue,
         "tags": resolved_tags,
         "source_paths": resolved_source_paths,
         "reference_doc_path": resolved_reference_doc_path,
@@ -1546,14 +1367,8 @@ def build_payload(
 def generate_memory_id(memory_kind: str) -> str:
     normalized_kind = str(memory_kind or "").strip()
     uuid_suffix = uuid.uuid4().hex[:12]
-    if normalized_kind == "project_registry":
-        return f"projRegisterMemId-{uuid_suffix}"
-    elif normalized_kind == "project_record":
-        return f"projMemId-{uuid_suffix}"
-    elif normalized_kind == "fact":
-        return f"factMemId-{uuid_suffix}"
-    elif normalized_kind == "chat_event":
-        return f"eventMemId-{uuid_suffix}"
+    if normalized_kind == "conversation":
+        return f"convMemId-{uuid_suffix}"
     return f"pmem-{uuid_suffix}"
 
 
@@ -1570,7 +1385,7 @@ def build_dialogue_field_record_id(
     chunk_index: int,
 ) -> str:
     id_seed = (
-        f"{source_memory_id}|{CHAT_EVENT_DIALOGUE_FIELD_NAME}|"
+        f"{source_memory_id}|{CONVERSATION_DIALOGUE_FIELD_NAME}|"
         f"{message_id}|{int(chunk_index)}"
     )
     return f"fmem-{hashlib.sha256(id_seed.encode('utf-8')).hexdigest()[:12]}"
@@ -1584,15 +1399,8 @@ def normalize_store_entry(entry: dict[str, Any]) -> dict[str, Any]:
 
     raw_title = entry.get("title")
     raw_short_summary = entry.get("short_summary")
-    raw_overview_summary = entry.get("overview_summary")
-    raw_problem_background = entry.get("problem_background")
-    raw_analysis = entry.get("analysis")
-    raw_action_steps = entry.get("action_steps")
-    raw_validation_result = entry.get("validation_result")
-    raw_memory_kind = entry.get("memory_kind") or "project_record"
-    raw_detailed_summary = entry.get("detailed_summary")
+    raw_memory_kind = entry.get("memory_kind") or "conversation"
     raw_raw_dialogue = entry.get("raw_dialogue")
-    raw_project_id = entry.get("project_id")
     raw_source_paths = entry.get("source_paths")
     raw_reference_doc_path = entry.get("reference_doc_path")
     raw_created_at = entry.get("created_at")
@@ -1611,7 +1419,7 @@ def normalize_store_entry(entry: dict[str, Any]) -> dict[str, Any]:
         field_value = resolve_field_record_value(entry, normalized_source_field_name)
         if not field_value:
             raise RuntimeError("field_record entries must contain a non-empty source field value")
-        if normalized_source_field_name == CHAT_EVENT_DIALOGUE_FIELD_NAME:
+        if normalized_source_field_name == CONVERSATION_DIALOGUE_FIELD_NAME:
             if not isinstance(field_value, dict):
                 raise RuntimeError("dialogue field_record must contain a structured source field value")
             normalized_dialogue_field_entry = build_chat_dialogue_field_record_entry(
@@ -1635,25 +1443,16 @@ def normalize_store_entry(entry: dict[str, Any]) -> dict[str, Any]:
     payload = build_payload(
         memory_kind=str(raw_memory_kind),
         title=str(raw_title or ""),
-        detailed_summary=str(raw_detailed_summary or ""),
         short_summary=str(raw_short_summary or ""),
         raw_dialogue=raw_raw_dialogue,
-        overview_summary=str(raw_overview_summary or ""),
-        problem_background=str(raw_problem_background or ""),
-        analysis=str(raw_analysis or ""),
-        action_steps=str(raw_action_steps or ""),
-        validation_result=str(raw_validation_result or ""),
-        project_id=str(raw_project_id or ""),
         tags=entry.get("tags"),
         source_paths=raw_source_paths,
         reference_doc_path=str(raw_reference_doc_path or ""),
-        strict_project_requirements=False,
         require_short_summary=False,
         validate_reference_doc_path=False,
         allow_legacy_raw_dialogue=True,
     )
 
-    
     normalized_id = str(entry.get("id") or "").strip() or generate_memory_id(str(raw_memory_kind))
 
     normalized_entry = {
@@ -1678,11 +1477,7 @@ def validate_update_changes(changes: dict[str, Any]) -> dict[str, Any]:
         if not field_name:
             raise ValueError("changes contains an empty field name")
         if field_name == "memory_kind":
-            raise ValueError(
-                "changes.memory_kind is no longer supported; save a new record with the target type and delete the old one if needed"
-            )
-        if field_name == "project_id":
-            raise ValueError("changes.project_id is not supported; project binding is immutable in update")
+            raise ValueError("changes.memory_kind is not supported")
         if field_name in UPDATE_SYSTEM_FIELDS:
             raise ValueError(f"changes must not contain system field '{field_name}'")
         if field_name not in UPDATE_ALLOWED_FIELDS:
@@ -1710,21 +1505,13 @@ def build_update_candidate_record(source_entry: dict[str, Any], changes: dict[st
     payload = build_payload(
         memory_kind=str(source_entry.get("memory_kind") or ""),
         title=str(payload_inputs["title"] or ""),
-        detailed_summary=str(payload_inputs.get("detailed_summary") or source_entry.get("detailed_summary") or ""),
         short_summary=payload_inputs.get("short_summary"),
         raw_dialogue=payload_inputs.get("raw_dialogue"),
-        overview_summary=payload_inputs.get("overview_summary"),
-        problem_background=payload_inputs.get("problem_background"),
-        analysis=payload_inputs.get("analysis"),
-        action_steps=payload_inputs.get("action_steps"),
-        validation_result=payload_inputs.get("validation_result"),
-        project_id=source_entry.get("project_id"),
         tags=payload_inputs.get("tags"),
         source_paths=payload_inputs.get("source_paths"),
         reference_doc_path=payload_inputs.get("reference_doc_path"),
         allow_legacy_raw_dialogue="raw_dialogue" not in changes,
     )
-    
 
     return {
         "id": str(source_entry.get("id") or "").strip(),
@@ -1754,7 +1541,7 @@ def build_field_record_entries(
         if field_entry is not None:
             field_entries.append(field_entry)
     if (
-        str(source_entry.get("memory_kind") or "").strip() == "chat_event"
+        str(source_entry.get("memory_kind") or "").strip() == "conversation"
         and isinstance(source_entry.get("raw_dialogue"), dict)
     ):
         resolved_model_path = model_path or resolve_embed_model_path()
@@ -1941,7 +1728,6 @@ def load_store() -> dict[str, Any]:
 def write_text_atomic(path: Path, text: str) -> None:
     from app_security import require_managed_runtime
     require_managed_runtime(PROJECT_CONFIG)
-    ensure_memory_dir()
     write_file(path, lambda destination: destination.write_text(text, encoding="utf-8"))
 
 
@@ -2246,7 +2032,6 @@ def launch_background_full_rebuild(
 def write_embeddings_atomic(path: Path, embeddings: np.ndarray) -> None:
     from app_security import require_managed_runtime
     require_managed_runtime(PROJECT_CONFIG)
-    ensure_memory_dir()
     def save(destination):
         with destination.open("wb") as stream:
             np.save(stream, np.asarray(embeddings, dtype="float32"), allow_pickle=False)
@@ -2300,17 +2085,13 @@ def build_timeline_markdown(entries: list[dict[str, Any]]) -> str:
         lines.append(f"## {date_key}")
         lines.append("")
         for entry in grouped[date_key]:
-            summary_field_name = "short_summary" if entry.get("short_summary") else "detailed_summary"
-            summary_label = "摘要（short_summary）" if summary_field_name == "short_summary" else "详细总结（detailed_summary）"
-            summary_value = entry.get(summary_field_name) or ""
+            summary_value = entry.get("short_summary") or ""
             lines.append(f"### {entry['title']}")
             lines.append(f"- ID（id）：{entry['id']}")
             lines.append(f"- 类型（memory_kind）：{entry['memory_kind']}")
             lines.append(f"- 更新时间（updated_at）：{entry['updated_at']}")
             lines.append(f"- 创建时间（created_at）：{entry['created_at']}")
-            lines.append(f"- {summary_label}：{preview_text(summary_value)}")
-            if entry.get("validation_result"):
-                lines.append(f"- 验证结果（validation_result）：{preview_text(entry['validation_result'])}")
+            lines.append(f"- 摘要（short_summary）：{preview_text(summary_value)}")
             if entry.get("tags"):
                 lines.append(f"- 标签（tags）：{'，'.join(entry['tags'])}")
             if entry.get("reference_doc_path"):
@@ -2347,17 +2128,13 @@ def build_timeline_markdown_from_batches(entry_batches: Any) -> str:
                 current_date_key = date_key
                 lines.append(f"## {date_key}")
                 lines.append("")
-            summary_field_name = "short_summary" if entry.get("short_summary") else "detailed_summary"
-            summary_label = "摘要（short_summary）" if summary_field_name == "short_summary" else "详细总结（detailed_summary）"
-            summary_value = entry.get(summary_field_name) or ""
+            summary_value = entry.get("short_summary") or ""
             lines.append(f"### {entry['title']}")
             lines.append(f"- ID（id）：{entry['id']}")
             lines.append(f"- 类型（memory_kind）：{entry['memory_kind']}")
             lines.append(f"- 更新时间（updated_at）：{entry['updated_at']}")
             lines.append(f"- 创建时间（created_at）：{entry['created_at']}")
-            lines.append(f"- {summary_label}：{preview_text(summary_value)}")
-            if entry.get("validation_result"):
-                lines.append(f"- 验证结果（validation_result）：{preview_text(entry['validation_result'])}")
+            lines.append(f"- 摘要（short_summary）：{preview_text(summary_value)}")
             if entry.get("tags"):
                 lines.append(f"- 标签（tags）：{'，'.join(entry['tags'])}")
             if entry.get("reference_doc_path"):
@@ -2626,6 +2403,8 @@ def write_vector_meta(
     model_path: str,
     embedding_model_fingerprint: str,
     dim: int,
+    *,
+    output: Path | None = None,
 ) -> None:
     scope = current_write.get()
     meta = {
@@ -2637,7 +2416,7 @@ def write_vector_meta(
         "field_record_derivation_signature": scope.record["field_policy"] if scope else FIELD_RECORD_DERIVATION_SIGNATURE,
         "row_to_id": list(entry_ids),
     }
-    write_json_atomic(META_PATH, meta)
+    write_json_atomic(output or META_PATH, meta)
 
 
 # 校验并读取（若校验通过）当前仍可复用的本地向量缓存和 meta 索引。
@@ -2726,11 +2505,15 @@ def rebuild_index_from_embeddings(
     embeddings: np.ndarray,
     model_path: str,
     embedding_model_fingerprint: str,
+    *,
+    output_paths: dict[str, Path] | None = None,
 ) -> dict[str, Any]:
     from app_security import require_managed_runtime
     require_managed_runtime(PROJECT_CONFIG)
+    paths = output_paths or {"memory_embeddings.npy": EMBEDDINGS_PATH, "memory.faiss": INDEX_PATH,
+                             "meta_NpyRow-to-id.json": META_PATH}
     if not entry_ids:
-        for artifact_path in (EMBEDDINGS_PATH, INDEX_PATH, META_PATH):
+        for artifact_path in paths.values():
             durable_remove(wal_artifact_path(artifact_path))
         return {"count": 0, "dim": 0}
 
@@ -2741,11 +2524,11 @@ def rebuild_index_from_embeddings(
         raise RuntimeError("Embedding cache row count does not match current entry count.")
 
     dim = int(normalized_embeddings.shape[1])
-    write_embeddings_atomic(EMBEDDINGS_PATH, normalized_embeddings)
+    write_embeddings_atomic(paths["memory_embeddings.npy"], normalized_embeddings)
     index = faiss.IndexFlatIP(dim)
     index.add(normalized_embeddings)
-    write_file(INDEX_PATH, lambda destination: faiss.write_index(index, str(destination)))
-    write_vector_meta(entry_ids, model_path, embedding_model_fingerprint, dim)
+    write_file(paths["memory.faiss"], lambda destination: faiss.write_index(index, str(destination)))
+    write_vector_meta(entry_ids, model_path, embedding_model_fingerprint, dim, output=paths["meta_NpyRow-to-id.json"])
     return {"count": len(entry_ids), "dim": dim}
 
 
@@ -2773,7 +2556,8 @@ def regenerate_all_field_records_for_current_policy(
             upsert_field_record_rows(regenerated_field_entries, connection=transaction)
 
 
-def rebuild_committed_index(embedder: Any | None = None, model_path: str | None = None) -> dict[str, Any]:
+def rebuild_committed_index(embedder: Any | None = None, model_path: str | None = None, *,
+                            output_paths: dict[str, Path] | None = None) -> dict[str, Any]:
     """Build the vector files from the committed records, including their existing field records."""
     resolved_model_path = model_path or resolve_embed_model_path()
     current_embedding_model_fingerprint = build_embedding_model_fingerprint(resolved_model_path)
@@ -2800,14 +2584,14 @@ def rebuild_committed_index(embedder: Any | None = None, model_path: str | None 
             [],
             np.empty((0, 0), dtype="float32"),
             resolved_model_path,
-            current_embedding_model_fingerprint
+            current_embedding_model_fingerprint, output_paths=output_paths,
         )
     rebuilt_embeddings = np.vstack(embedding_batches).astype("float32")
     return rebuild_index_from_embeddings(
         ordered_entry_ids,
         rebuilt_embeddings,
         resolved_model_path,
-        current_embedding_model_fingerprint
+        current_embedding_model_fingerprint, output_paths=output_paths,
     )
 
 
@@ -2889,7 +2673,7 @@ def update_store_and_rebuild(
     }
     needs_dialogue_tokenizer = any(
         entry is not None
-        and str(entry.get("memory_kind") or "").strip() == "chat_event"
+        and str(entry.get("memory_kind") or "").strip() == "conversation"
         and isinstance(entry.get("raw_dialogue"), dict)
         for entry in (normalized_appended_entry, normalized_updated_entry)
     )
@@ -2958,15 +2742,15 @@ def update_store_and_rebuild(
                 )
                 if saved_field_entry is not None:
                     updated_field_record_entries_for_vector.append(saved_field_entry)
-            if CHAT_EVENT_DIALOGUE_FIELD_NAME in normalized_updated_field_names:
+            if CONVERSATION_DIALOGUE_FIELD_NAME in normalized_updated_field_names:
                 removed_dialogue_field_record_ids = fetch_field_record_ids_by_source_and_fields(
                     updated_source_memory_id,
-                    {CHAT_EVENT_DIALOGUE_FIELD_NAME},
+                    {CONVERSATION_DIALOGUE_FIELD_NAME},
                     connection=connection,
                 )
                 delete_field_records_by_source_and_fields(
                     updated_source_memory_id,
-                    {CHAT_EVENT_DIALOGUE_FIELD_NAME},
+                    {CONVERSATION_DIALOGUE_FIELD_NAME},
                     connection=connection,
                 )
                 rebuilt_dialogue_field_entries = build_chat_dialogue_field_record_entries(

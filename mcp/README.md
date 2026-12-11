@@ -1,6 +1,6 @@
 # Agent 的 MCP 适配入口
 
-适配器在 MCP 握手时报告服务名 `long-term-memory-system`。客户端注册名由各客户端的配置决定。启动 `python -u <项目目录>/mcp/server.py`，工作目录不限。此入口向 Agent 提供八个 stdio MCP 工具，将调用转换为主程序要求的 HTTP JSON 请求。
+适配器在 MCP 握手时报告服务名 `long-term-memory-system`。客户端注册名由各客户端的配置决定。启动 `python -u <项目目录>/mcp/server.py`，工作目录不限。此入口向 Agent 提供五个 stdio MCP 工具，将调用转换为主程序要求的 HTTP JSON 请求。
 
 默认本机模式通过 `app_runtime.ensure_application()` 读取配置、检查 `/health` 并按需启动主程序。启动器优先使用项目 `.venv`，也可通过 `MEMORY_BACKEND_PYTHON` 指定后端解释器。`MEMORY_RAG_CONFIG` 指定完整配置文件。
 

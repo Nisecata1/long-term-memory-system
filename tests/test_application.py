@@ -44,51 +44,36 @@ class ApplicationIntegrationTests(unittest.TestCase):
                             initialized = await session.initialize()
                             self.assertEqual(initialized.serverInfo.name, config["server"]["name"])
                             tools=(await session.list_tools()).tools
-                            self.assertEqual({t.name for t in tools},{'save_fact','save_chatEvent','create_project','save_project','update','search','get_details_by_ids','delete_by_ids'})
+                            self.assertEqual({t.name for t in tools},{'save_conversation','update','search','get_details_by_ids','delete_by_ids'})
                             pid=status(loaded)['pid']
                             async with stdio_client(params) as (r2,w2):
                                 async with ClientSession(r2,w2,read_timeout_seconds=timedelta(seconds=240)) as other:
                                     await other.initialize();await other.list_tools()
                                     self.assertEqual(status(loaded)['pid'],pid)
                             self.assertEqual(status(loaded)['pid'],pid)
-                            saved=await session.call_tool('save_fact',{'title':'应用集成测试事实','short_summary':'真实 MCP 读写验证',
-                                'detailed_summary':'这是临时集成测试数据，应在测试结束时删除。'})
-                            self.assertFalse(saved.isError, saved.content)
-                            value=saved.structuredContent;record_id=value['id']
-                            detail=await session.call_tool('get_details_by_ids',{'ids':[record_id]})
+                            chat=await session.call_tool('save_conversation',{'title':'临时会话','short_summary':'结构化消息读写',
+                                'raw_dialogue':{'schema_version':1,'metadata':{'session_id':'isolated-source'},'messages':[
+                                    {'message_id':'m-user','role':'user','content':'检查长期记忆接口'},
+                                    {'message_id':'m-assistant','role':'assistant','content':'记录测试结果'}]}})
+                            self.assertFalse(chat.isError,chat.content);chat_id=chat.structuredContent['id']
+                            detail=await session.call_tool('get_details_by_ids',{'ids':[chat_id]})
                             self.assertFalse(detail.isError,detail.content)
-                            self.assertEqual(detail.structuredContent['records'][0]['title'],'应用集成测试事实')
+                            self.assertEqual(detail.structuredContent['records'][0]['title'],'临时会话')
                             deadline=time.monotonic()+120
                             rebuild=directory/'data/rebuild_state.json'
                             while rebuild.exists() and json.loads(rebuild.read_text(encoding='utf8')).get('state')=='running':
                                 if time.monotonic()>deadline:raise TimeoutError('Initial index did not become ready')
                                 await asyncio.sleep(.1)
-                            chat=await session.call_tool('save_chatEvent',{'title':'临时会话','short_summary':'结构化消息读写',
-                                'raw_dialogue':{'schema_version':1,'metadata':{'session_id':'isolated-source'},'messages':[
-                                    {'message_id':'m-user','role':'user','content':'检查长期记忆接口'},
-                                    {'message_id':'m-assistant','role':'assistant','content':'记录测试结果'}]}})
-                            self.assertFalse(chat.isError,chat.content);chat_id=chat.structuredContent['id']
                             changed=await session.call_tool('update',{'id':chat_id,'changes':{'title':'更新后的临时会话'}})
                             self.assertFalse(changed.isError,changed.content)
                             chat_detail=await session.call_tool('get_details_by_ids',{'ids':[chat_id],'full_dialogue':True})
                             self.assertFalse(chat_detail.isError,chat_detail.content)
                             self.assertEqual(chat_detail.structuredContent['records'][0]['raw_dialogue']['messages'][0]['message_id'],'m-user')
-                            project=await session.call_tool('create_project',{'title':'临时项目','overview_summary':'测试项目的创建和引用'})
-                            self.assertFalse(project.isError,project.content);project_id=project.structuredContent['project_id']
-                            issue=await session.call_tool('save_project',{'project_id':project_id,'title':'接口验证','short_summary':'实测记录',
-                                'detailed_summary':'临时测试','problem_background':'需要验证接口','analysis':'运行接口验证',
-                                'action_steps':'创建项目并保存记录','validation_result':'已执行'})
-                            self.assertFalse(issue.isError,issue.content);issue_id=issue.structuredContent['id']
                             hits=await session.call_tool('search',{'query':'长期记忆接口','top_k':5})
                             self.assertFalse(hits.isError,hits.content)
-                            protected=await session.call_tool('delete_by_ids',{'ids':[project_id]})
-                            self.assertTrue(protected.isError)
-                            for value in [issue_id,project_id,chat_id]:
-                                removed=await session.call_tool('delete_by_ids',{'ids':[value]})
-                                self.assertFalse(removed.isError,removed.content)
-                            deleted=await session.call_tool('delete_by_ids',{'ids':[record_id]})
+                            deleted=await session.call_tool('delete_by_ids',{'ids':[chat_id]})
                             self.assertFalse(deleted.isError,deleted.content)
-                            self.assertEqual(deleted.structuredContent['deleted_ids'],[record_id])
+                            self.assertEqual(deleted.structuredContent['deleted_ids'],[chat_id])
                     after_disconnect = status(loaded)
                     log_path = directory / 'app' / 'application.log'
                     self.assertIsNotNone(after_disconnect, log_path.read_text(encoding='utf-8', errors='replace') if log_path.exists() else 'No application log')

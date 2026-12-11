@@ -31,15 +31,15 @@ python -m pip install -r requirements.txt
 
 `start` 在当前窗口运行；窗口显示程序地址和日志。Ctrl+C 或 `stop` 停止主程序，MongoDB 服务保留。自动启动默认打开一个 PowerShell 窗口。Windows MCP 客户端断开后主程序继续运行的行为已有真实客户端集成测试。
 
-Agent 通过项目中的 `mcp/server.py` 连接长期记忆系统。以下配置沿用客户端注册名 `memory-rag-mcp`，已有工具权限可以继续使用。
+Agent 通过项目中的 `mcp/server.py` 连接长期记忆系统。客户端注册名使用 `long-term-memory-system`（如果从旧注册名 `memory-rag-mcp` 迁移，重新加载配置后需要在客户端重新确认工具权限）。
 
 ```toml
-[mcp_servers.memory-rag-mcp]
+[mcp_servers.long-term-memory-system]
 command = "C:\\path\\to\\long-term-memory-system\\.venv\\Scripts\\python.exe"
 args = ["-u", "C:\\path\\to\\long-term-memory-system\\mcp\\server.py"]
 ```
 
-`mcp/server.py` 将八个工具映射到 `/api/v1` 下的 HTTP JSON 路由，网页请求同一套接口。`/docs` 提供交互式文档，`/openapi.json` 提供机器可读契约，`/health` 及 `/shutdown` 供生命周期命令使用。`application.py` 负责应用启动，`api_http.py` 负责 HTTP 接口，`memory_service.py` 提供普通业务函数，`mongo_store.py` 与 `memory_store.py` 实现存储。详细调用顺序见 [client-boundary.md](docs/client-boundary.md)。
+`mcp/server.py` 将五个工具映射到 `/api/v1` 下的 HTTP JSON 路由，网页请求同一套接口。`/docs` 提供交互式文档，`/openapi.json` 提供机器可读契约，`/health` 及 `/shutdown` 供生命周期命令使用。`application.py` 负责应用启动，`api_http.py` 负责 HTTP 接口，`memory_service.py` 提供普通业务函数，`mongo_store.py` 与 `memory_store.py` 实现存储。详细调用顺序见 [client-boundary.md](docs/client-boundary.md)，完整集合与字段说明见 [database-schema.md](docs/database-schema.md)。
 
 前端和 MCP 可通过 `MEMORY_API_URL` 指定 HTTP 或 HTTPS 服务地址及部署前缀。显式配置地址时直接连接该服务；MCP 的默认本机模式会通过 `app_runtime.py` 检查或尝试启动主程序。
 
@@ -67,24 +67,21 @@ args = ["-u", "C:\\path\\to\\long-term-memory-system\\mcp\\server.py"]
 
 ## 数据形式
 
-`chat_events` 的一份文档保存会话标题、摘要、来源、标签、正文元数据和消息数。`chat_messages` 的一份文档保存一条原始消息，包括所属 `chat_event_id`、顺序 `seq`、原 `message_id`、角色、正文和可选时间戳/元数据。两者按会话编号关联；不按 QA 分组。
+`conversations` 的一份文档保存会话标题、摘要、来源、标签、正文元数据和消息数。`chat_messages` 的一份文档保存一条原始消息，包括所属 `conversation_id`、顺序 `seq`、原 `message_id`、角色、正文和可选时间戳/元数据。两者按会话编号关联；不按 QA 分组。
 
-读取指定消息使用 `chat_event_id + message_id` 的联合索引，读取前后消息使用 `chat_event_id + seq` 的联合索引。完整会话可按 `seq` 排序还原原来的 `raw_dialogue`。来源 `session_id` 不是库内记录主键，历史同源多记录保留、不自动合并。
+读取指定消息使用 `conversation_id + message_id` 的联合索引，读取前后消息使用 `conversation_id + seq` 的联合索引。完整会话可按 `seq` 排序还原原来的 `raw_dialogue`。来源 `session_id` 不是库内记录主键，历史同源多记录保留、不自动合并。
 
-项目目录、项目记录、事实与内部检索切片分别放在 `project_registry`、`project_records`、`facts`、`field_records`。`memory_registry` 保存公开记忆的编号/类型/时间，`_schema` 保存存储和迁移状态。MongoDB 单文档大小限制仍适用于单条消息；超过限制会拒绝整个事务，保留原记录。
+内部检索切片放在 `field_records`，`memory_registry` 保存公开记忆的编号/类型/时间，`_schema` 保存存储和迁移状态。完整字段字典见 [database-schema.md](docs/database-schema.md)。MongoDB 单文档大小限制仍适用于单条消息；超过限制会拒绝整个事务，保留原记录。
 
 ## MCP 工具
 
 | 工具 | 用途 |
 | --- | --- |
-| `create_project` | 创建项目目录并返回项目编号 |
-| `save_project` | 在项目下保存经验或问题记录 |
-| `save_chatEvent` | 保存完整结构化会话与原始消息 |
-| `save_fact` | 保存事实记忆 |
+| `save_conversation` | 保存完整结构化会话与原始消息 |
 | `update` | 按编号更新允许的字段 |
 | `search` | 向量召回并返回候选卡片、消息定位信息 |
 | `get_details_by_ids` | 读取详情、消息上下文或完整会话 |
-| `delete_by_ids` | 删除记忆及相关检索切片；有子记录的项目目录受保护 |
+| `delete_by_ids` | 删除记忆及相关检索切片 |
 
 具体参数由 MCP 工具列表提供。搜索和详情的完整契约见 [retrieval-api.md](docs/retrieval-api.md)；存储、自由查询与迁移见 [storage-access.md](docs/storage-access.md)。
 

@@ -49,6 +49,9 @@ class MongoMemoryStore(RecordCodec):
         self._ready = False
         self.allow_incomplete_migration = allow_incomplete_migration
 
+    def existing_memory_kinds(self):
+        return set(self.db.memory_registry.distinct("memory_kind"))
+
     def ensure_store_ready(self):
         if self._ready:
             return
@@ -71,13 +74,11 @@ class MongoMemoryStore(RecordCodec):
             raise RuntimeError("This database has an unfinished migration; resume and verify it before serving requests.")
         self.db.memory_registry.create_index(ORDER)
         self.db.memory_registry.create_index("memory_kind")
-        self.db.chat_messages.create_index([("chat_event_id", 1), ("message_id", 1)], unique=True)
-        self.db.chat_messages.create_index([("chat_event_id", 1), ("seq", 1)], unique=True)
-        self.db.chat_events.create_index("session_id")
+        self.db.chat_messages.create_index([("conversation_id", 1), ("message_id", 1)], unique=True)
+        self.db.chat_messages.create_index([("conversation_id", 1), ("seq", 1)], unique=True)
+        self.db.conversations.create_index("session_id")
         self.db.field_records.create_index([("source_memory_id", 1), ("source_field_name", 1)])
         self.db.field_records.create_index(ORDER)
-        self.db.project_records.create_index("project_id")
-        self.db.project_registry.create_index("title")
         self.db["_schema"].update_one({"_id": "schema"}, {"$setOnInsert": {"version": 1}}, upsert=True)
         self._ready = True
 
@@ -113,8 +114,8 @@ class MongoMemoryStore(RecordCodec):
         if isinstance(connection,MongoTransaction):connection.dirty=True
 
     @staticmethod
-    def message_document_id(chat_event_id, message_id):
-        return hashlib.sha256(json.dumps([chat_event_id, message_id], ensure_ascii=False).encode()).hexdigest()
+    def message_document_id(conversation_id, message_id):
+        return hashlib.sha256(json.dumps([conversation_id, message_id], ensure_ascii=False).encode()).hexdigest()
 
     @staticmethod
     def _check_size(doc):
@@ -139,13 +140,13 @@ class MongoMemoryStore(RecordCodec):
             row[key + "_json"] = row.pop(key, [])
         if row.get("memory_kind") == "field_record":
             row["source_field_value_json"] = json.dumps(row.pop("value"), ensure_ascii=False, separators=(",", ":"))
-        if row.get("memory_kind") == "chat_event":
+        if row.get("memory_kind") == "conversation":
             if dialogue:
                 if "legacy_raw_dialogue" in row:
                     row["raw_dialogue"] = row["legacy_raw_dialogue"]
                 else:
                     messages = [self._message(m) for m in self.db.chat_messages.find(
-                        {"chat_event_id": row["id"]}, session=session).sort("seq", 1)]
+                        {"conversation_id": row["id"]}, session=session).sort("seq", 1)]
                     row["raw_dialogue"] = self.dump_raw_dialogue({**row["dialogue_header"], "messages": messages})
             else:
                 row["raw_dialogue"] = ""
@@ -153,7 +154,7 @@ class MongoMemoryStore(RecordCodec):
 
     @staticmethod
     def _message(doc):
-        return {k: v for k, v in doc.items() if k not in {"_id", "chat_event_id", "seq"}}
+        return {k: v for k, v in doc.items() if k not in {"_id", "conversation_id", "seq"}}
 
     def _entry(self, doc, *, dialogue=False, session=None):
         return self.build_entry_from_sqlite_row(self._row(doc, dialogue=dialogue, session=session), include_dialogue=dialogue)
@@ -175,7 +176,7 @@ class MongoMemoryStore(RecordCodec):
             if kind == "field_record":
                 continue
             collection = self.db[DETAIL_TABLE_BY_MEMORY_KIND[kind]]
-            if kind == "chat_event":
+            if kind == "conversation":
                 raw = entry.get("raw_dialogue")
                 doc.pop("raw_dialogue", None)
                 message_docs = []
@@ -187,13 +188,13 @@ class MongoMemoryStore(RecordCodec):
                         doc["session_id"] = source_id
                     for seq, message in enumerate(raw["messages"]):
                         m = {"_id": self.message_document_id(doc["_id"], message["message_id"]),
-                             "chat_event_id": doc["_id"], "seq": seq, **message}
+                             "conversation_id": doc["_id"], "seq": seq, **message}
                         self._check_size(m)
                         message_docs.append(m)
                 else:
                     doc["legacy_raw_dialogue"] = raw or ""
                     doc["message_count"] = 0
-                self.db.chat_messages.delete_many({"chat_event_id": doc["_id"]}, session=session)
+                self.db.chat_messages.delete_many({"conversation_id": doc["_id"]}, session=session)
                 if message_docs:
                     self.db.chat_messages.insert_many(message_docs, ordered=True, session=session)
             self._check_size(doc)
@@ -274,14 +275,14 @@ class MongoMemoryStore(RecordCodec):
                 if i not in docs:
                     continue
                 doc = docs[i]
-                is_chat = doc["memory_kind"] == "chat_event"
+                is_chat = doc["memory_kind"] == "conversation"
                 record = self._detail(doc, dialogue=is_chat and full_dialogue, session=session)
                 if is_chat and not full_dialogue:
                     if "legacy_raw_dialogue" in doc:
                         raise ValueError("raw_dialogue is not structured; request full_dialogue=true to read it.")
                     requested = anchors.get(i) or []
                     positions = {m["message_id"]: m["seq"] for m in self.db.chat_messages.find(
-                        {"chat_event_id": i, "message_id": {"$in": requested}},
+                        {"conversation_id": i, "message_id": {"$in": requested}},
                         {"message_id": 1, "seq": 1}, session=session)} if requested else {}
                     selected, context = plan_dialogue_context(doc["message_count"], positions, requested, return_message_num=radius)
                     # Convert selected positions to contiguous ranges, keeping DB requests bounded.
@@ -291,7 +292,7 @@ class MongoMemoryStore(RecordCodec):
                             ranges[-1][1] = seq
                         else:
                             ranges.append([seq, seq])
-                    query = {"chat_event_id": i, "$or": [{"seq": {"$gte": a, "$lte": b}} for a,b in ranges]}
+                    query = {"conversation_id": i, "$or": [{"seq": {"$gte": a, "$lte": b}} for a,b in ranges]}
                     messages = {m["seq"]: self._message(m) for m in self.db.chat_messages.find(query, session=session).sort("seq", 1)} if ranges else {}
                     record["raw_dialogue"] = assemble_dialogue_context(doc["dialogue_header"], messages, context)
                 result.append(record)
@@ -306,7 +307,7 @@ class MongoMemoryStore(RecordCodec):
         for name in DETAIL_TABLE_BY_MEMORY_KIND.values():
             self.db[name].delete_many({"_id": {"$in": ids}}, session=session)
         self.db.memory_registry.delete_many({"_id": {"$in": ids}}, session=session)
-        self.db.chat_messages.delete_many({"chat_event_id": {"$in": ids}}, session=session)
+        self.db.chat_messages.delete_many({"conversation_id": {"$in": ids}}, session=session)
         self.db.field_records.delete_many({"_id": {"$in": ids}}, session=session)
 
     def delete_field_records_by_source_ids(self, source_ids, connection=None):
@@ -327,15 +328,6 @@ class MongoMemoryStore(RecordCodec):
         return [d["_id"] for d in self.db.field_records.find({"source_memory_id": source_memory_id,
                 "source_field_name": {"$in": list(field_names)}}, {"_id": 1}, session=_session(connection))]
 
-    def fetch_project_registry_entry_by_title(self, title):
-        self.ensure_store_ready()
-        doc = self.db.project_registry.find_one({"title": self.policy.collapse_text(title)}, sort=ORDER)
-        return self._entry(doc) if doc else None
-
-    def project_registry_has_project_records(self, project_id):
-        self.ensure_store_ready()
-        return self.db.project_records.find_one({"project_id": project_id}, {"_id": 1}) is not None
-
     def fetch_entry_family_by_source_ids(self, source_ids):
         entries = self.fetch_public_memory_entries_by_ids(sorted(source_ids))
         entries.extend(self._entry(d) for d in self.db.field_records.find({"source_memory_id": {"$in": list(source_ids)}}))
@@ -345,15 +337,13 @@ class MongoMemoryStore(RecordCodec):
         self.ensure_store_ready()
         return self.db.memory_registry.count_documents({})
 
-    def list_public_entries(self, *, kind=None, project_id=None, keyword="", page=1, page_size=20):
+    def list_public_entries(self, *, kind=None, keyword="", page=1, page_size=20):
         """Filter and paginate public summaries without reading chat messages."""
         self.ensure_store_ready()
         pipeline = []
         if kind:
             pipeline.append({"$match": {"memory_kind": kind}})
-        fields = {name: 1 for name in (
-            "title", "short_summary", "overview_summary", "tags", "source_paths", "project_id", "message_count",
-        )}
+        fields = {name: 1 for name in ("title", "short_summary", "tags", "source_paths", "message_count")}
         aliases = []
         for memory_kind, collection in DETAIL_TABLE_BY_MEMORY_KIND.items():
             alias = "detail_" + memory_kind
@@ -361,12 +351,10 @@ class MongoMemoryStore(RecordCodec):
             pipeline.append({"$lookup": {"from": collection, "localField": "_id", "foreignField": "_id",
                                         "pipeline": [{"$project": fields}], "as": alias}})
         pipeline.append({"$set": {"detail": {"$arrayElemAt": [{"$concatArrays": aliases}, 0]}}})
-        if project_id:
-            pipeline.append({"$match": {"detail.project_id": project_id}})
         if keyword.strip():
             regex = {"$regex": re.escape(keyword.strip()), "$options": "i"}
             pipeline.append({"$match": {"$or": [{"detail." + field: regex} for field in
-                                                 ("title", "short_summary", "overview_summary", "tags")]}})
+                                                 ("title", "short_summary", "tags")]}})
         projection = {"_id": 0, "id": "$_id", "memory_kind": 1, "created_at": 1, "updated_at": 1}
         projection.update({name: {"$ifNull": ["$detail." + name, [] if name in ("tags", "source_paths") else ""]}
                            for name in fields if name != "_id"})
@@ -397,8 +385,8 @@ class MongoMemoryStore(RecordCodec):
 
     def iter_public_entries_for_timeline(self, batch_size=200):
         self.ensure_store_ready()
-        columns={"id","memory_kind","created_at","updated_at","title","short_summary","overview_summary",
-                 "detailed_summary","validation_result","reference_doc_path","tags_json","source_paths_json"}
+        columns={"id","memory_kind","created_at","updated_at","title","short_summary",
+                 "reference_doc_path","tags_json","source_paths_json"}
         for batch in self._public_batches(max(1, batch_size)):
             projected=[]
             for entry in batch:

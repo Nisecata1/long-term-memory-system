@@ -4,7 +4,7 @@
 
 ## 先区分三种读取方式
 
-锚点是调用者选中的消息，用于定位前后文。以下只针对 `chat_event`，且默认 `results.returnMessageNum=10`。
+锚点是调用者选中的消息，用于定位前后文。以下说明基于 `conversation`，且默认 `results.returnMessageNum=10`。
 
 | 详情请求 | 返回内容 | `raw_dialogue.context` |
 | --- | --- | --- |
@@ -14,7 +14,7 @@
 
 **只传主记忆 ID，不会自动读取上一次 search 的命中消息，也不会默认读取长会话全文。** 预览不是检索证据；漏传定位可能让调用者错过实际命中的内容。
 
-- `ids` 填主记忆 ID，例如 `eventMemId-*`、`factMemId-*`，不是 `msg-*`。
+- `ids` 填主记忆 ID，例如 `convMemId-*` 或历史 `eventMemId-*`，不是 `msg-*`。
 - `matched_message_ids` 中的消息 ID 只在所属会话内定位；当前代码不保证它在全库唯一，所以必须按主记忆 ID 分组。
 - 详情不重新检索、不重新评分，也不保存“上一次 search”的会话状态。调用者可以根据搜索评分只选择部分锚点。
 - 限制按每条会话计算，不是整批详情共享额度。消息按数组中的单条记录计数，不是一问一答。
@@ -72,7 +72,7 @@ results:
 | `results[].matched_messages` | 仅聊天记忆返回，包含代表消息 ID 和原始相似度，按评分降序 |
 | `results[].matched_message_ids` | 仅聊天记忆返回，与 `matched_messages` 的 ID、顺序和数量严格对应 |
 
-轻量业务字段由 `results.search_fields` 配置；当前包括 `id`、`memory_kind`、`created_at`、`updated_at`、`title`、`short_summary`、`overview_summary`、`project_id`、`tags`、`reference_doc_path`。聊天没有可用消息候选时两个消息列表均为空；非聊天结果不添加这两个字段。
+轻量业务字段由 `results.search_fields` 配置；当前包括 `id`、`memory_kind`、`created_at`、`updated_at`、`title`、`short_summary`、`tags`、`reference_doc_path`。会话没有可用消息候选时两个消息列表均为空。
 
 索引正在后台重建或上次重建失败时，返回 `results=[]`、`search_available=false`，并附 `rebuild_state`（`running` 或 `failed`）、`index_refresh_reason`、`message`。运行中缺失计数非零时另有 `missing_entry_count`；失败时另有 `last_error`。调用者必须将其视为检索不可用，而不是“没有相关记忆”。正常返回不包含这些状态字段。
 
@@ -90,14 +90,9 @@ results:
 
 接口按主 ID 从当前存储的类型详情读取，不使用向量索引。未知旧 ID 前缀回查 `memory_registry`。部分主 ID 不存在时仍返回其他记录，缺失项列入 `missing_ids`。
 
-外层固定为 `ids`、`records`、`missing_ids`。主 ID 去重保留首次出现，`records` 按请求顺序返回。每条记录包含 `id`、`memory_kind`、`created_at`、`updated_at` 和对应类型的业务字段：
+外层固定为 `ids`、`records`、`missing_ids`。主 ID 去重保留首次出现，`records` 按请求顺序返回。每条 `conversation` 记录包含 `id`、`memory_kind`、`created_at`、`updated_at`、`title`、`short_summary`、`raw_dialogue`、`tags`、`source_paths` 和 `reference_doc_path`。
 
-- `chat_event`：`title`、`short_summary`、`raw_dialogue`、标签和来源字段，不返回旧的 `detailed_summary`。
-- `project_record`：项目背景、分析、步骤、验证、`detailed_summary` 和 `project_id` 等；不进行消息裁剪。
-- `fact`：标题、摘要、`detailed_summary`、标签和来源字段；不进行消息裁剪。
-- `project_registry`：标题、`overview_summary`、标签和来源字段，保留 `project_id=id` 的别名。
-
-`tags_json`、`source_paths_json` 转为 `tags`、`source_paths`；内部 `retrieval_fields_json` 不对外返回。
+`tags_json`、`source_paths_json` 转为 `tags`、`source_paths`；内部 `retrieval_fields` 不对外返回。完整集合与字段字典见 [database-schema.md](database-schema.md)。
 
 ### 定位失效、窗口和只读标记
 
@@ -130,7 +125,7 @@ results:
 | `unresolved_message_ids` | 无法在当前正文定位的消息 ID |
 | `omitted_anchor_count` | 兼容字段，固定为 0，不再因数量额度丢弃锚点 |
 
-**默认详情始终是只读视图，即使 `truncated=false` 也不能直接回写正文。** `save_chatEvent`、`update` 会拒绝含只读 `context` 或省略项的对话。需要查重、合并、替换正文时，先显式读取全文并校验没有这些标记；自动归档的历史合并和恢复也遵循此约定。
+**默认详情始终是只读视图，即使 `truncated=false` 也不能直接回写正文。** `save_conversation`、`update` 会拒绝含只读 `context` 或省略项的对话。需要查重、合并、替换正文时，先显式读取全文并校验没有这些标记；自动归档的历史合并和恢复也遵循此约定。
 
 旧的非结构化对话不能自动定位消息，默认读取会报错，需使用 `full_dialogue=true`。所有视图都不会改变 数据库保存的完整正文。
 
@@ -146,8 +141,8 @@ results:
 
 ```json
 {
-  "id": "eventMemId-example",
-  "memory_kind": "chat_event",
+  "id": "convMemId-example",
+  "memory_kind": "conversation",
   "score": 0.95,
   "matched_message_ids": ["msg-A", "msg-B"],
   "matched_messages": [
@@ -161,8 +156,8 @@ results:
 
 ```json
 {
-  "ids": ["eventMemId-example"],
-  "matched_message_ids": {"eventMemId-example": ["msg-A"]},
+  "ids": ["convMemId-example"],
+  "matched_message_ids": {"convMemId-example": ["msg-A"]},
   "full_dialogue": false
 }
 ```
@@ -170,13 +165,13 @@ results:
 这返回 A 及前后文，不返回 B 的独立窗口（若 B 位于 A 的前后文中，仍会出现）。以下两个请求的含义则不同：
 
 ```json
-{"ids": ["eventMemId-example"]}
+{"ids": ["convMemId-example"]}
 ```
 
 这是末尾预览，不会记住第一步的查询或自动选 A。
 
 ```json
-{"ids": ["eventMemId-example"], "full_dialogue": true}
+{"ids": ["convMemId-example"], "full_dialogue": true}
 ```
 
 这是显式全文读取，不能用来代替日常检索后的局部读取。

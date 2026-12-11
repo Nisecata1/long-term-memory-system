@@ -30,11 +30,14 @@ class MemoryStoreTransactionTests(unittest.TestCase):
         return [
             {
                 **common,
-                "id": "factMemId-transaction",
-                "memory_kind": "fact",
+                "id": "convMemId-transaction",
+                "memory_kind": "conversation",
                 "title": "transaction title",
                 "short_summary": "transaction summary",
-                "detailed_summary": "original body",
+                "raw_dialogue": {
+                    "schema_version": 1,
+                    "messages": [{"message_id": "m-1", "role": "user", "content": "original body"}],
+                },
                 "tags": [],
                 "source_paths": [],
                 "reference_doc_path": "",
@@ -44,7 +47,7 @@ class MemoryStoreTransactionTests(unittest.TestCase):
                 **common,
                 "id": "fmem-transaction",
                 "memory_kind": "field_record",
-                "source_memory_id": "factMemId-transaction",
+                "source_memory_id": "convMemId-transaction",
                 "source_field_name": "title",
                 "source_field_value_text": "transaction title",
                 "source_field_value_json": '"transaction title"',
@@ -73,22 +76,24 @@ class MemoryStoreTransactionTests(unittest.TestCase):
                 utils.upsert_store_entries(self.entries(), connection=transaction)
         self.assertEqual(self.store.path, first_path)
         self.assertEqual(other_store.path, second_path)
-        self.assertEqual(utils.fetch_store_entries_by_ids(["factMemId-transaction"]), [])
+        self.assertEqual(utils.fetch_store_entries_by_ids(["convMemId-transaction"]), [])
 
-    def test_search_projection_preserves_project_attachment(self) -> None:
+    def test_search_projection_excludes_raw_dialogue(self) -> None:
         entry = {
             **self.entries()[0],
-            "id": "projMemId-attached",
-            "memory_kind": "project_record",
-            "project_id": "projRegId-owner",
+            "id": "convMemId-light",
+            "tags": ["alpha"],
+            "source_paths": ["/repo/a.py"],
+            "reference_doc_path": "docs/a.md",
         }
         with self.store.transaction() as transaction:
             utils.upsert_store_entries([entry], connection=transaction)
         found = utils.fetch_search_parents_by_ids([entry["id"]])
-        self.assertEqual(found[0]["project_id"], entry["project_id"])
-        self.assertEqual(
-            found[0]["project_id"], utils.fetch_store_entries_by_ids([entry["id"]])[0]["project_id"]
-        )
+        self.assertEqual(found[0]["raw_dialogue"], "")
+        stored = utils.fetch_store_entries_by_ids([entry["id"]])[0]
+        self.assertIsInstance(stored["raw_dialogue"], dict)
+        for key in ("id", "memory_kind", "title", "short_summary", "tags", "source_paths", "reference_doc_path"):
+            self.assertEqual(found[0][key], stored[key])
 
 
 if __name__ == "__main__":

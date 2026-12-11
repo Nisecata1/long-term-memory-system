@@ -20,15 +20,14 @@ const output = path.join(__dirname, '../output/playwright');
     await page.getByText(/已连接 ·/).waitFor();
     await page.locator('.result-item').first().waitFor();
 
-    await page.getByRole('button', {name:'事实', exact:true}).click();
+    await page.getByRole('button', {name:'会话', exact:true}).click();
     await page.locator('.result-item').filter({hasText:'已确认的部署约定'}).waitFor();
     await page.locator('.new-button').click();
-    await page.getByRole('listitem').filter({hasText:'新增事实'}).click();
     let dialog = page.getByRole('dialog');
-    const title = '网页验收事实 ' + Date.now();
+    const title = '网页验收会话 ' + Date.now();
     await dialog.getByLabel('标题', {exact:true}).fill(title);
     await dialog.getByLabel('简短摘要', {exact:true}).fill('通过网页创建');
-    await dialog.getByLabel('详细内容', {exact:true}).fill('保留草稿并验证冲突处理。');
+    await dialog.getByLabel('消息正文', {exact:true}).first().fill('保留草稿并验证冲突处理。');
     await dialog.getByRole('button', {name:'保存', exact:true}).click();
     await dialog.waitFor({state:'hidden'});
     await page.locator('.detail-title').filter({hasText:title}).waitFor();
@@ -102,12 +101,8 @@ const output = path.join(__dirname, '../output/playwright');
       assert.ok(dimensions.scroll <= dimensions.width + 1, JSON.stringify({width,dimensions}));
     }
     await page.screenshot({path:path.join(output, 'memory-mobile.png'), fullPage:true});
-    await page.getByRole('button', {name:'项目', exact:true}).click();
-    await page.locator('.result-item').filter({hasText:'长期记忆系统'}).click();
-    await page.getByRole('button', {name:'查看项目记录', exact:true}).click();
-    await page.locator('.result-item').filter({hasText:'完成消息存储迁移'}).waitFor();
     assert.deepEqual(errors, []);
-    console.log(JSON.stringify({passed:true,flows:['create','edit','conflict-draft','delete','search-anchors','full-dialogue','message-metadata','tab-isolation','project-records'], widths:[1440,760,390,320],pageErrors:errors}));
+    console.log(JSON.stringify({passed:true,flows:['create','edit','conflict-draft','delete','search-anchors','full-dialogue','message-metadata','tab-isolation'], widths:[1440,760,390,320],pageErrors:errors}));
   } finally {
     await browser.close();
   }

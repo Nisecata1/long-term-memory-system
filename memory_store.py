@@ -19,7 +19,7 @@ from typing import Any, Callable, ContextManager, Iterator, Protocol
 SQLITE_SCHEMA_VERSION = 4  # SQLite 主数据层自己的 schema 版本；和 memory.store_version 分开维护。
 
 
-CHAT_EVENT_DIALOGUE_FIELD_NAME = "raw_dialogue"
+CONVERSATION_DIALOGUE_FIELD_NAME = "raw_dialogue"
 
 
 SQLITE_REBUILD_BATCH_SIZE = 200  # SQLite 全量重建时每批读取的记录数，避免一次性堆太多检索文本。
@@ -33,15 +33,8 @@ SQLITE_ENTRY_COLUMNS = (
     "memory_kind",
     "title",
     "short_summary",
-    "overview_summary",
-    "detailed_summary",
     "raw_dialogue",
-    "problem_background",
-    "analysis",
-    "action_steps",
-    "validation_result",
     "reference_doc_path",
-    "project_id",
     "created_at",
     "updated_at",
     "source_memory_id",
@@ -58,37 +51,10 @@ SQLITE_REGISTRY_COLUMNS = (
     "updated_at",
 )
 
-SQLITE_PROJECT_DETAIL_COLUMNS = (
+SQLITE_CONVERSATION_DETAIL_COLUMNS = (
     "id",
     "title",
     "short_summary",
-    "detailed_summary",
-    "problem_background",
-    "analysis",
-    "action_steps",
-    "validation_result",
-    "reference_doc_path",
-    "tags_json",
-    "source_paths_json",
-    "retrieval_fields_json",
-)
-
-SQLITE_PROJECT_REGISTRY_COLUMNS = (
-    "id",
-    "title",
-    "overview_summary",
-    "reference_doc_path",
-    "project_id",
-    "tags_json",
-    "source_paths_json",
-    "retrieval_fields_json",
-)
-
-SQLITE_LIGHT_DETAIL_COLUMNS = (
-    "id",
-    "title",
-    "short_summary",
-    "detailed_summary",
     "reference_doc_path",
     "tags_json",
     "source_paths_json",
@@ -110,54 +76,19 @@ PUBLIC_MEMORY_VIEW = "public_memory_view"
 ALL_MEMORY_VIEW = "all_memory_view"
 
 DETAIL_MEMORY_KIND_BY_ID_PREFIX = (
-    ("projRegisterMemId-", "project_registry"),
-    ("projRegId-", "project_registry"),
-    ("projMemId-", "project_record"),
-    ("eventMemId-", "chat_event"),
-    ("factMemId-", "fact"),
-    ("proj-", "project_registry"),
+    ("convMemId-", "conversation"),
+    ("eventMemId-", "conversation"),
 )
 
 DETAIL_TABLE_BY_MEMORY_KIND = {
-    "project_record": "project_records",
-    "chat_event": "chat_events",
-    "fact": "facts",
-    "project_registry": "project_registry",
+    "conversation": "conversations",
 }
 
 DETAIL_COLUMNS_BY_MEMORY_KIND = {
-    "project_record": (
-        "title",
-        "short_summary",
-        "detailed_summary",
-        "problem_background",
-        "analysis",
-        "action_steps",
-        "validation_result",
-        "reference_doc_path",
-        "project_id",
-        "tags_json",
-        "source_paths_json",
-    ),
-    "chat_event": (
+    "conversation": (
         "title",
         "short_summary",
         "raw_dialogue",
-        "reference_doc_path",
-        "tags_json",
-        "source_paths_json",
-    ),
-    "fact": (
-        "title",
-        "short_summary",
-        "detailed_summary",
-        "reference_doc_path",
-        "tags_json",
-        "source_paths_json",
-    ),
-    "project_registry": (
-        "title",
-        "overview_summary",
         "reference_doc_path",
         "tags_json",
         "source_paths_json",
@@ -247,34 +178,24 @@ class SQLiteMemoryStore(RecordCodec):
         compatibility detailed_summary column is also deliberately excluded.
         """
         columns = columns or tuple(name for name in SQLITE_ENTRY_COLUMNS if name != "raw_dialogue")
-        projections = []
-        detail_columns = {
-            "project_record": set(SQLITE_PROJECT_DETAIL_COLUMNS) | {"project_id"},
-            "project_registry": set(SQLITE_PROJECT_REGISTRY_COLUMNS) - {"project_id"},
-            "chat_event": set(SQLITE_LIGHT_DETAIL_COLUMNS) - {"detailed_summary"},
-            "fact": set(SQLITE_LIGHT_DETAIL_COLUMNS),
-        }
-        for kind, table in DETAIL_TABLE_BY_MEMORY_KIND.items():
-            expressions = []
-            for name in columns:
-                if name in SQLITE_REGISTRY_COLUMNS:
-                    expression = f"registry.{name}"
-                elif name in detail_columns[kind]:
-                    expression = f"detail.{name}"
-                elif name == "project_id" and kind == "project_registry":
-                    expression = "registry.id"
-                elif name in {"tags_json", "source_paths_json", "retrieval_fields_json"}:
-                    expression = "'[]'"
-                else:
-                    expression = "''"
-                expressions.append(f"{expression} AS {name}")
-            expressions.extend(["'' AS source_field_value_text", "'' AS source_field_value_json"])
-            projections.append(
-                f"SELECT {', '.join(expressions)} FROM memory_registry AS registry "
-                f"INNER JOIN {table} AS detail ON detail.id = registry.id "
-                f"WHERE registry.memory_kind = '{kind}'"
-            )
-        return " UNION ALL ".join(projections)
+        detail_columns = set(SQLITE_CONVERSATION_DETAIL_COLUMNS)
+        expressions = []
+        for name in columns:
+            if name in SQLITE_REGISTRY_COLUMNS:
+                expression = f"registry.{name}"
+            elif name in detail_columns:
+                expression = f"detail.{name}"
+            elif name in {"tags_json", "source_paths_json", "retrieval_fields_json"}:
+                expression = "'[]'"
+            else:
+                expression = "''"
+            expressions.append(f"{expression} AS {name}")
+        expressions.extend(["'' AS source_field_value_text", "'' AS source_field_value_json"])
+        return (
+            f"SELECT {', '.join(expressions)} FROM memory_registry AS registry "
+            f"INNER JOIN conversations AS detail ON detail.id = registry.id "
+            f"WHERE registry.memory_kind = 'conversation'"
+        )
 
     def _light_field_query(self) -> str:
         columns = [name for name in SQLITE_ENTRY_COLUMNS if name != "raw_dialogue"]
@@ -384,52 +305,11 @@ class SQLiteMemoryStore(RecordCodec):
         )
         """)
         connection.execute("""
-        CREATE TABLE IF NOT EXISTS project_records (
+        CREATE TABLE IF NOT EXISTS conversations (
             id TEXT PRIMARY KEY,
             title TEXT NOT NULL,
             short_summary TEXT NOT NULL,
-            detailed_summary TEXT NOT NULL,
-            problem_background TEXT NOT NULL,
-            analysis TEXT NOT NULL,
-            action_steps TEXT NOT NULL,
-            validation_result TEXT NOT NULL,
-            reference_doc_path TEXT NOT NULL,
-            project_id TEXT,
-            tags_json TEXT NOT NULL,
-            source_paths_json TEXT NOT NULL,
-            retrieval_fields_json TEXT NOT NULL
-        )
-        """)
-        connection.execute("""
-        CREATE TABLE IF NOT EXISTS project_registry (
-            id TEXT PRIMARY KEY,
-            title TEXT NOT NULL,
-            overview_summary TEXT NOT NULL,
-            reference_doc_path TEXT NOT NULL,
-            tags_json TEXT NOT NULL,
-            source_paths_json TEXT NOT NULL,
-            retrieval_fields_json TEXT NOT NULL
-        )
-        """)
-        connection.execute("""
-        CREATE TABLE IF NOT EXISTS chat_events (
-            id TEXT PRIMARY KEY,
-            title TEXT NOT NULL,
-            short_summary TEXT NOT NULL,
-            detailed_summary TEXT NOT NULL,
             raw_dialogue TEXT NOT NULL DEFAULT '',
-            reference_doc_path TEXT NOT NULL,
-            tags_json TEXT NOT NULL,
-            source_paths_json TEXT NOT NULL,
-            retrieval_fields_json TEXT NOT NULL
-        )
-        """)
-        connection.execute("""
-        CREATE TABLE IF NOT EXISTS facts (
-            id TEXT PRIMARY KEY,
-            title TEXT NOT NULL,
-            short_summary TEXT NOT NULL,
-            detailed_summary TEXT NOT NULL,
             reference_doc_path TEXT NOT NULL,
             tags_json TEXT NOT NULL,
             source_paths_json TEXT NOT NULL,
@@ -454,10 +334,6 @@ class SQLiteMemoryStore(RecordCodec):
             "CREATE INDEX IF NOT EXISTS idx_memory_registry_updated_at ON memory_registry(updated_at)"
         )
         connection.execute(
-            "CREATE INDEX IF NOT EXISTS idx_project_records_project_id ON project_records(project_id)"
-        )
-        connection.execute("CREATE INDEX IF NOT EXISTS idx_project_registry_title ON project_registry(title)")
-        connection.execute(
             "CREATE INDEX IF NOT EXISTS idx_field_records_source_memory_id ON field_records(source_memory_id)"
         )
         connection.execute(
@@ -474,15 +350,8 @@ class SQLiteMemoryStore(RecordCodec):
             registry.memory_kind AS memory_kind,
             detail.title AS title,
             detail.short_summary AS short_summary,
-            detail.overview_summary AS overview_summary,
-            detail.detailed_summary AS detailed_summary,
             detail.raw_dialogue AS raw_dialogue,
-            detail.problem_background AS problem_background,
-            detail.analysis AS analysis,
-            detail.action_steps AS action_steps,
-            detail.validation_result AS validation_result,
             detail.reference_doc_path AS reference_doc_path,
-            detail.project_id AS project_id,
             registry.created_at AS created_at,
             registry.updated_at AS updated_at,
             '' AS source_memory_id,
@@ -493,84 +362,8 @@ class SQLiteMemoryStore(RecordCodec):
             '' AS source_field_value_text,
             '' AS source_field_value_json
         FROM memory_registry AS registry
-        JOIN (
-            SELECT
-                id,
-                title,
-                short_summary,
-                '' AS overview_summary,
-                detailed_summary,
-                '' AS raw_dialogue,
-                problem_background,
-                analysis,
-                action_steps,
-                validation_result,
-                reference_doc_path,
-                project_id,
-                tags_json,
-                source_paths_json,
-                retrieval_fields_json,
-                'project_record' AS memory_kind
-            FROM project_records
-            UNION ALL
-            SELECT
-                id,
-                title,
-                short_summary,
-                '' AS overview_summary,
-                '' AS detailed_summary,
-                raw_dialogue,
-                '' AS problem_background,
-                '' AS analysis,
-                '' AS action_steps,
-                '' AS validation_result,
-                reference_doc_path,
-                '' AS project_id,
-                tags_json,
-                source_paths_json,
-                retrieval_fields_json,
-                'chat_event' AS memory_kind
-            FROM chat_events
-            UNION ALL
-            SELECT
-                id,
-                title,
-                short_summary,
-                '' AS overview_summary,
-                detailed_summary,
-                '' AS raw_dialogue,
-                '' AS problem_background,
-                '' AS analysis,
-                '' AS action_steps,
-                '' AS validation_result,
-                reference_doc_path,
-                '' AS project_id,
-                tags_json,
-                source_paths_json,
-                retrieval_fields_json,
-                'fact' AS memory_kind
-            FROM facts
-            UNION ALL
-            SELECT
-                id,
-                title,
-                '' AS short_summary,
-                overview_summary,
-                '' AS detailed_summary,
-                '' AS raw_dialogue,
-                '' AS problem_background,
-                '' AS analysis,
-                '' AS action_steps,
-                '' AS validation_result,
-                reference_doc_path,
-                id AS project_id,
-                tags_json,
-                source_paths_json,
-                retrieval_fields_json,
-                'project_registry' AS memory_kind
-            FROM project_registry
-        ) AS detail
-        ON registry.id = detail.id AND registry.memory_kind = detail.memory_kind
+        INNER JOIN conversations AS detail ON detail.id = registry.id
+        WHERE registry.memory_kind = 'conversation'
         """)
         connection.execute(f"DROP VIEW IF EXISTS {ALL_MEMORY_VIEW}")
         connection.execute(f"""
@@ -580,15 +373,8 @@ class SQLiteMemoryStore(RecordCodec):
             memory_kind,
             title,
             short_summary,
-            overview_summary,
-            detailed_summary,
             raw_dialogue,
-            problem_background,
-            analysis,
-            action_steps,
-            validation_result,
             reference_doc_path,
-            project_id,
             created_at,
             updated_at,
             source_memory_id,
@@ -605,15 +391,8 @@ class SQLiteMemoryStore(RecordCodec):
             'field_record' AS memory_kind,
             '' AS title,
             '' AS short_summary,
-            '' AS overview_summary,
-            '' AS detailed_summary,
             '' AS raw_dialogue,
-            '' AS problem_background,
-            '' AS analysis,
-            '' AS action_steps,
-            '' AS validation_result,
             '' AS reference_doc_path,
-            '' AS project_id,
             field_records.created_at AS created_at,
             field_records.updated_at AS updated_at,
             field_records.source_memory_id AS source_memory_id,
@@ -626,38 +405,10 @@ class SQLiteMemoryStore(RecordCodec):
         FROM field_records
         """)
 
-    def migrate_sqlite_schema_v2_to_v3(self, connection: sqlite3.Connection) -> None:
-        existing_project_record_columns = {
-            str(row["name"] or "").strip()
-            for row in connection.execute("PRAGMA table_info(project_records)").fetchall()
-        }
-        if "project_id" not in existing_project_record_columns:
-            connection.execute("ALTER TABLE project_records ADD COLUMN project_id TEXT")
-
-    def migrate_sqlite_schema_v3_to_v4(self, connection: sqlite3.Connection) -> None:
-        existing_chat_event_columns = {
-            str(row["name"] or "").strip()
-            for row in connection.execute("PRAGMA table_info(chat_events)").fetchall()
-        }
-        if not existing_chat_event_columns:
-            return
-        if "raw_dialogue" not in existing_chat_event_columns:
-            connection.execute("ALTER TABLE chat_events ADD COLUMN raw_dialogue TEXT NOT NULL DEFAULT ''")
-        if "detailed_summary" in existing_chat_event_columns:
-            connection.execute("""
-            UPDATE chat_events
-            SET raw_dialogue = detailed_summary
-            WHERE raw_dialogue = ''
-            """)
-
     def initialize_sqlite_schema(self, connection: sqlite3.Connection) -> None:
         current_schema_version = self.ensure_supported_sqlite_schema_version(
-            connection, allowed_versions={0, 2, 3, self.schema_version}
+            connection, allowed_versions={0, self.schema_version}
         )
-        if current_schema_version == 2:
-            self.migrate_sqlite_schema_v2_to_v3(connection)
-        if current_schema_version in {2, 3}:
-            self.migrate_sqlite_schema_v3_to_v4(connection)
         self.create_split_sqlite_schema_objects(connection)
         if current_schema_version != self.schema_version:
             connection.execute(f"PRAGMA user_version = {self.schema_version}")
@@ -688,71 +439,24 @@ class SQLiteMemoryStore(RecordCodec):
     ) -> None:
         if not entries:
             return
-        grouped_entries: dict[str, list[dict[str, Any]]] = {
-            "project_record": [],
-            "chat_event": [],
-            "fact": [],
-            "project_registry": [],
-        }
+        rows = []
         for entry in entries:
             memory_kind = str(entry.get("memory_kind") or "").strip()
-            if memory_kind not in grouped_entries:
+            if memory_kind != "conversation":
                 raise RuntimeError(f"Unsupported public memory_kind for detail upsert: {memory_kind}")
-            grouped_entries[memory_kind].append(self.build_sqlite_entry_row(entry))
-        if grouped_entries["project_record"]:
-            connection.executemany(
-                """
-            INSERT OR REPLACE INTO project_records (
-                id, title, short_summary, detailed_summary, problem_background,
-                analysis, action_steps, validation_result, reference_doc_path, project_id,
-                tags_json, source_paths_json, retrieval_fields_json
-            ) VALUES (
-                :id, :title, :short_summary, :detailed_summary, :problem_background,
-                :analysis, :action_steps, :validation_result, :reference_doc_path, :project_id,
-                :tags_json, :source_paths_json, :retrieval_fields_json
-            )
-            """,
-                grouped_entries["project_record"],
-            )
-        if grouped_entries["chat_event"]:
-            connection.executemany(
-                """
-            INSERT OR REPLACE INTO chat_events (
-                id, title, short_summary, detailed_summary, raw_dialogue, reference_doc_path,
-                tags_json, source_paths_json, retrieval_fields_json
-            ) VALUES (
-                :id, :title, :short_summary, :detailed_summary, :raw_dialogue, :reference_doc_path,
-                :tags_json, :source_paths_json, :retrieval_fields_json
-            )
-            """,
-                grouped_entries["chat_event"],
-            )
-        if grouped_entries["fact"]:
-            connection.executemany(
-                """
-            INSERT OR REPLACE INTO facts (
-                id, title, short_summary, detailed_summary, reference_doc_path,
-                tags_json, source_paths_json, retrieval_fields_json
-            ) VALUES (
-                :id, :title, :short_summary, :detailed_summary, :reference_doc_path,
-                :tags_json, :source_paths_json, :retrieval_fields_json
-            )
-            """,
-                grouped_entries["fact"],
-            )
-        if grouped_entries["project_registry"]:
-            connection.executemany(
-                """
-            INSERT OR REPLACE INTO project_registry (
-                id, title, overview_summary, reference_doc_path,
-                tags_json, source_paths_json, retrieval_fields_json
-            ) VALUES (
-                :id, :title, :overview_summary, :reference_doc_path,
-                :tags_json, :source_paths_json, :retrieval_fields_json
-            )
-            """,
-                grouped_entries["project_registry"],
-            )
+            rows.append(self.build_sqlite_entry_row(entry))
+        connection.executemany(
+            """
+        INSERT OR REPLACE INTO conversations (
+            id, title, short_summary, raw_dialogue, reference_doc_path,
+            tags_json, source_paths_json, retrieval_fields_json
+        ) VALUES (
+            :id, :title, :short_summary, :raw_dialogue, :reference_doc_path,
+            :tags_json, :source_paths_json, :retrieval_fields_json
+        )
+        """,
+            rows,
+        )
 
     def upsert_field_record_rows(self, entries: list[dict[str, Any]], connection: sqlite3.Connection) -> None:
         if not entries:
@@ -885,15 +589,8 @@ class SQLiteMemoryStore(RecordCodec):
                 'field_record' AS memory_kind,
                 '' AS title,
                 '' AS short_summary,
-                '' AS overview_summary,
-                '' AS detailed_summary,
                 '' AS raw_dialogue,
-                '' AS problem_background,
-                '' AS analysis,
-                '' AS action_steps,
-                '' AS validation_result,
                 '' AS reference_doc_path,
-                '' AS project_id,
                 created_at,
                 updated_at,
                 source_memory_id,
@@ -955,27 +652,14 @@ class SQLiteMemoryStore(RecordCodec):
             registry_rows = db.execute(
                 f"SELECT id, memory_kind FROM memory_registry WHERE id IN ({placeholders})", normalized_ids
             ).fetchall()
-            ids_by_kind: dict[str, list[str]] = {
-                "project_record": [],
-                "chat_event": [],
-                "fact": [],
-                "project_registry": [],
-            }
-            for row in registry_rows:
-                memory_kind = str(row["memory_kind"] or "").strip()
-                if memory_kind in ids_by_kind:
-                    ids_by_kind[memory_kind].append(str(row["id"] or "").strip())
-            for memory_kind, ids_for_kind in ids_by_kind.items():
-                if not ids_for_kind:
-                    continue
-                detail_placeholders = ",".join(("?" for _ in ids_for_kind))
-                target_table = {
-                    "project_record": "project_records",
-                    "chat_event": "chat_events",
-                    "fact": "facts",
-                    "project_registry": "project_registry",
-                }[memory_kind]
-                db.execute(f"DELETE FROM {target_table} WHERE id IN ({detail_placeholders})", ids_for_kind)
+            conversation_ids = [
+                str(row["id"] or "").strip()
+                for row in registry_rows
+                if str(row["memory_kind"] or "").strip() == "conversation" and str(row["id"] or "").strip()
+            ]
+            if conversation_ids:
+                detail_placeholders = ",".join(("?" for _ in conversation_ids))
+                db.execute(f"DELETE FROM conversations WHERE id IN ({detail_placeholders})", conversation_ids)
             db.execute(f"DELETE FROM memory_registry WHERE id IN ({placeholders})", normalized_ids)
             if owned_connection:
                 db.commit()
@@ -1090,43 +774,6 @@ class SQLiteMemoryStore(RecordCodec):
         fetched_entries = self.fetch_store_entries_by_ids([normalized_record_id])
         return fetched_entries[0] if fetched_entries else None
 
-    def fetch_project_registry_entry_by_title(self, title: str) -> dict[str, Any] | None:
-        self.ensure_sqlite_store_ready()
-        normalized_title = self.policy.collapse_text(title)
-        if not normalized_title:
-            return None
-        with closing(self.get_sqlite_connection()) as connection:
-            row = connection.execute(
-                f"""
-            SELECT {', '.join(SQLITE_ENTRY_COLUMNS)}, source_field_value_text, source_field_value_json
-            FROM {PUBLIC_MEMORY_VIEW}
-            WHERE memory_kind = 'project_registry' AND title = ?
-            ORDER BY {SQLITE_ENTRY_ORDER_BY}
-            LIMIT 1
-            """,
-                (normalized_title,),
-            ).fetchone()
-        if row is None:
-            return None
-        return self.build_entry_from_sqlite_row(row)
-
-    def project_registry_has_project_records(self, project_id: str) -> bool:
-        self.ensure_sqlite_store_ready()
-        normalized_project_id = str(project_id or "").strip()
-        if not normalized_project_id:
-            return False
-        with closing(self.get_sqlite_connection()) as connection:
-            row = connection.execute(
-                """
-            SELECT 1 AS exists_value
-            FROM project_records
-            WHERE project_id = ?
-            LIMIT 1
-            """,
-                (normalized_project_id,),
-            ).fetchone()
-        return row is not None
-
     def fetch_entry_family_by_source_ids(self, source_ids: set[str]) -> list[dict[str, Any]]:
         self.ensure_sqlite_store_ready()
         normalized_source_ids = [
@@ -1144,15 +791,8 @@ class SQLiteMemoryStore(RecordCodec):
                 'field_record' AS memory_kind,
                 '' AS title,
                 '' AS short_summary,
-                '' AS overview_summary,
-                '' AS detailed_summary,
                 '' AS raw_dialogue,
-                '' AS problem_background,
-                '' AS analysis,
-                '' AS action_steps,
-                '' AS validation_result,
                 '' AS reference_doc_path,
-                '' AS project_id,
                 created_at,
                 updated_at,
                 source_memory_id,
@@ -1228,9 +868,6 @@ class SQLiteMemoryStore(RecordCodec):
             "updated_at",
             "title",
             "short_summary",
-            "overview_summary",
-            "detailed_summary",
-            "validation_result",
             "reference_doc_path",
             "tags_json",
             "source_paths_json",

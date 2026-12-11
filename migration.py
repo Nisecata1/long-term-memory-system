@@ -20,7 +20,7 @@ VERSION=IMPLEMENTATION.parent if IMPLEMENTATION.name=='implementation' else IMPL
 sys.path.insert(0,str(IMPLEMENTATION))
 from app_runtime import file_lock, load_config, ensure_mongodb, resolve
 
-TABLES=['memory_registry','project_records','project_registry','chat_events','facts','field_records']
+TABLES=['memory_registry','conversations','field_records']
 VECTOR_FILES=['memory_embeddings.npy','memory.faiss','meta_NpyRow-to-id.json']
 
 
@@ -139,11 +139,11 @@ def migrate(source,config_path,run_dir=None,resume=None,*,source_locked=False):
                 if len(batch)>=200:verify_batch()
             verify_batch()
             message_count=0
-            for raw, in db.execute('SELECT raw_dialogue FROM chat_events'):
+            for raw, in db.execute('SELECT raw_dialogue FROM conversations'):
                 parsed=json.loads(raw)
                 if isinstance(parsed,dict):message_count+=len(parsed.get('messages',[]))
             if store.db.chat_messages.count_documents({})!=message_count:raise RuntimeError('Message count mismatch')
-            orphan_messages=list(store.db.chat_messages.aggregate([{'$lookup':{'from':'chat_events','localField':'chat_event_id','foreignField':'_id','as':'parent'}},{'$match':{'parent':{'$size':0}}},{'$limit':1}]))
+            orphan_messages=list(store.db.chat_messages.aggregate([{'$lookup':{'from':'conversations','localField':'conversation_id','foreignField':'_id','as':'parent'}},{'$match':{'parent':{'$size':0}}},{'$limit':1}]))
             if orphan_messages:raise RuntimeError('Orphan chat message detected')
             source_index_ids=[e['id'] for e in sorted(source_entries(db,store),key=lambda e:(e['updated_at'],e['created_at'],e['id']),reverse=True) if utils.build_retrieval_text(e)]
             if source_index_ids!=store.fetch_ordered_store_entry_ids():raise RuntimeError('Indexable ID order mismatch')

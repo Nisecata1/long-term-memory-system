@@ -10,12 +10,9 @@ from nicegui import app, ui
 from .client import ApiError, MemoryClient
 
 
-KINDS = {"chat_event": "会话", "project_registry": "项目", "project_record": "项目经验", "fact": "事实"}
-VIEWS = {"search": ("搜索", "search", None), "chats": ("会话", "chat_bubble_outline", "chat_event"),
-         "projects": ("项目", "folder_open", "project_registry"), "facts": ("事实", "bookmark_border", "fact")}
-CREATE_TOOLS = {"chat_event": "save_chatEvent", "project_registry": "create_project",
-                "project_record": "save_project", "fact": "save_fact"}
-PROJECT_FIELDS = {"problem_background": "问题背景", "analysis": "分析", "action_steps": "处理步骤", "validation_result": "验证结果"}
+KINDS = {"conversation": "会话"}
+VIEWS = {"search": ("搜索", "search", None), "conversations": ("会话", "chat_bubble_outline", "conversation")}
+CREATE_TOOLS = {"conversation": "save_conversation"}
 
 
 class Workspace:
@@ -24,7 +21,6 @@ class Workspace:
         self.initial_record = record_id
         self.view = "search"
         self.page = 1
-        self.project_id = None
         self.selected = None
         self.detail = None
         self.message_page = 0
@@ -52,11 +48,8 @@ class Workspace:
                 with ui.row().classes("workspace-heading items-center justify-between"):
                     with ui.column().classes("gap-1"):
                         self.heading = ui.label("搜索记忆").classes("page-title")
-                        self.caption = ui.label("从原始会话、项目经验和事实中查找内容").classes("page-caption")
-                    with ui.button("新增", icon="add").props("unelevated no-caps").classes("new-button"):
-                        with ui.menu():
-                            for kind in ("chat_event", "project_registry", "fact"):
-                                ui.menu_item("新增" + KINDS[kind], on_click=partial(self.create_record, kind))
+                        self.caption = ui.label("从已归档会话中查找内容").classes("page-caption")
+                    ui.button("新增会话", icon="add", on_click=partial(self.create_record, "conversation")).props("unelevated no-caps").classes("new-button")
                 self.banner = ui.label("").classes("status-banner")
                 self.banner.set_visibility(False)
                 with ui.element("div").classes("workspace-columns"):
@@ -119,10 +112,8 @@ class Workspace:
     def update_navigation(self):
         for key, button in self.nav_buttons.items():
             button.classes(add="nav-active" if key == self.view else "", remove="nav-active" if key != self.view else "")
-        labels = {"search": ("搜索记忆", "从原始会话、项目经验和事实中查找内容"),
-                  "chats": ("会话", "查看原始消息与会话摘要"),
-                  "projects": ("项目经验" if self.project_id else "项目", "按项目整理问题、分析与验证结果"),
-                  "facts": ("事实", "管理已确认的事实与长期信息")}
+        labels = {"search": ("搜索记忆", "从已归档会话中查找内容"),
+                  "conversations": ("会话", "查看原始消息与会话摘要")}
         title, caption = labels[self.view]
         self.heading.set_text(title)
         self.caption.set_text(caption)
@@ -131,7 +122,6 @@ class Workspace:
 
     async def switch_view(self, view):
         self.view = view
-        self.project_id = None
         self.page = 1
         self.query.set_value("")
         self.selected = None
@@ -161,9 +151,8 @@ class Workspace:
                     raise ApiError(response.get("message", "索引正在更新，检索暂不可用。"))
                 items, total = response["results"], len(response["results"])
             else:
-                kind = "project_record" if self.project_id else VIEWS[self.view][2]
-                response = await self.api.listing(kind=kind, project_id=self.project_id, keyword=query,
-                                                 page=self.page, page_size=20)
+                kind = VIEWS[self.view][2]
+                response = await self.api.listing(kind=kind, keyword=query, page=self.page, page_size=20)
                 items, total = response["items"], response["total"]
             if generation != self.load_generation:
                 return
@@ -202,7 +191,7 @@ class Workspace:
                             else:
                                 ui.label(str(item.get("updated_at", "")).replace("T", " ")[:16]).classes("result-time")
                         ui.label(item.get("title") or item["id"]).classes("result-title")
-                        ui.label(item.get("short_summary") or item.get("overview_summary") or "").classes("result-summary")
+                        ui.label(item.get("short_summary") or "").classes("result-summary")
                         tags = item.get("tags", [])
                         if tags:
                             ui.label(" · ".join(tags[:4])).classes("result-tags")
@@ -213,7 +202,7 @@ class Workspace:
             with ui.column().classes("detail-placeholder"):
                 ui.icon("article", size="36px")
                 ui.label("选择一条记忆").classes("placeholder-title")
-                ui.label("在这里查看原文、项目记录与事实详情。").classes("empty-copy")
+                ui.label("在这里查看会话原文与摘要详情。").classes("empty-copy")
 
     async def open_record(self, item, full=False):
         self.detail_generation += 1
@@ -249,19 +238,9 @@ class Workspace:
             ui.label("更新于 " + str(record.get("updated_at", "")).replace("T", " ")).classes("detail-time")
             if record.get("tags"):
                 ui.label(" · ".join(record["tags"])).classes("detail-tags")
-            if record["memory_kind"] == "project_registry":
-                with ui.row().classes("project-actions"):
-                    ui.button("查看项目记录", icon="folder_open", on_click=partial(self.open_project, record["id"])).props("outline no-caps")
-                    ui.button("新增经验", icon="add", on_click=partial(self.create_record, "project_record", record["id"])).props("flat no-caps")
             if record.get("short_summary"):
                 ui.label(record["short_summary"]).classes("detail-summary")
-            if record["memory_kind"] == "chat_event":
-                self.draw_messages(record["raw_dialogue"])
-            else:
-                for key, label in {"overview_summary": "项目概述", "detailed_summary": "详细内容", **PROJECT_FIELDS}.items():
-                    if record.get(key):
-                        ui.label(label).classes("section-label")
-                        ui.markdown(record[key], sanitize=True).classes("record-markdown")
+            self.draw_messages(record["raw_dialogue"])
             sources = record.get("source_paths", [])
             if sources or record.get("reference_doc_path"):
                 ui.label("来源").classes("section-label")
@@ -306,20 +285,14 @@ class Workspace:
         self.message_page += delta
         self.draw_detail()
 
-    async def open_project(self, project_id):
-        self.view = "projects"
-        self.project_id = project_id
-        self.page = 1
-        self.query.set_value("")
-        self.update_navigation()
-        await self.refresh()
-
-    async def create_record(self, kind, project_id=None):
-        record = {"memory_kind": kind, "title": "", "tags": [], "source_paths": []}
-        if kind == "chat_event":
-            record["raw_dialogue"] = {"schema_version": 1, "messages": [{"role": "user", "content": ""}]}
-        if project_id:
-            record["project_id"] = project_id
+    async def create_record(self, kind="conversation"):
+        record = {
+            "memory_kind": kind,
+            "title": "",
+            "tags": [],
+            "source_paths": [],
+            "raw_dialogue": {"schema_version": 1, "messages": [{"role": "user", "content": ""}]},
+        }
         Editor(self, record).open()
 
     async def edit_record(self):
@@ -373,26 +346,16 @@ class Editor:
         with ui.dialog().props("persistent") as self.dialog, ui.card().classes("editor-dialog"):
             ui.label(("编辑" if self.fingerprint else "新增") + KINDS[self.kind]).classes("editor-title")
             self.controls["title"] = ui.input("标题", value=self.record.get("title", "")).props("outlined").classes("w-full")
-            if self.kind == "project_registry":
-                self.text_field("overview_summary", "项目概述")
+            self.text_field("short_summary", "简短摘要")
+            raw = self.record.get("raw_dialogue")
+            if isinstance(raw, dict):
+                ui.label("原始消息").classes("section-label")
+                self.message_list = ui.column().classes("w-full gap-3")
+                self.render_messages()
+                ui.button("添加消息", icon="add", on_click=self.add_message).props("outline no-caps")
             else:
-                self.text_field("short_summary", "简短摘要")
-            if self.kind in ("fact", "project_record"):
-                self.text_field("detailed_summary", "详细内容")
-            if self.kind == "project_record":
-                ui.label("所属项目 · " + self.record["project_id"]).classes("record-id")
-                for name, label in PROJECT_FIELDS.items():
-                    self.text_field(name, label)
-            if self.kind == "chat_event":
-                raw = self.record.get("raw_dialogue")
-                if isinstance(raw, dict):
-                    ui.label("原始消息").classes("section-label")
-                    self.message_list = ui.column().classes("w-full gap-3")
-                    self.render_messages()
-                    ui.button("添加消息", icon="add", on_click=self.add_message).props("outline no-caps")
-                else:
-                    ui.label("历史会话原文").classes("section-label")
-                    ui.label(raw or "").classes("raw-text")
+                ui.label("历史会话原文").classes("section-label")
+                ui.label(raw or "").classes("raw-text")
             self.controls["tags"] = ui.textarea("标签，每行一个", value="\n".join(self.record.get("tags", []))).props("outlined autogrow").classes("w-full")
             self.controls["source_paths"] = ui.textarea("来源路径，每行一个", value="\n".join(self.record.get("source_paths", []))).props("outlined autogrow").classes("w-full")
             self.controls["reference_doc_path"] = ui.input("参考文档路径", value=self.record.get("reference_doc_path", "")).props("outlined").classes("w-full")
@@ -449,7 +412,7 @@ class Editor:
             values = {name: control.value or "" for name, control in self.controls.items()}
             for name in ("tags", "source_paths"):
                 values[name] = [line.strip() for line in values[name].splitlines() if line.strip()]
-            if self.kind == "chat_event" and isinstance(self.record.get("raw_dialogue"), dict):
+            if isinstance(self.record.get("raw_dialogue"), dict):
                 values["raw_dialogue"] = copy.deepcopy(self.record["raw_dialogue"])
             if self.fingerprint:
                 # Send only fields the person actually changed; keep every other field intact.
@@ -460,8 +423,6 @@ class Editor:
                 result = await self.workspace.api.call("update", {"id": self.record["id"], "changes": changes,
                                                                 "expected_record_hash": self.fingerprint})
             else:
-                if self.kind == "project_record":
-                    values["project_id"] = self.record["project_id"]
                 result = await self.workspace.api.call(CREATE_TOOLS[self.kind], values)
             self.dialog.close()
             ui.notify("已保存", type="positive")

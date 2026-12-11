@@ -36,7 +36,8 @@ def crash_writer(action, boundary, value):
     # This entry point is only ever directed at a temporary test database.
     assert utils.PROJECT_CONFIG['mongodb']['database'].startswith('memory_rag_test_')
     embedder = RecordingEmbedder()
-    utils.get_embedder = service.get_embedder = lambda *args: embedder
+    utils.get_embedder = service.get_embedder = lambda *args, **kwargs: embedder
+    utils.get_embedding_tokenizer = lambda *args, **kwargs: embedder.tokenizer
     utils.ensure_store_ready()
     owner = IndexCoordinator(utils, threading.RLock())
     if action != 'recover':
@@ -81,7 +82,8 @@ def crash_writer(action, boundary, value):
     if action == 'recover':
         owner.initialize()
     elif action == 'save':
-        owner.execute('save_fact', service.save_fact, title=value, short_summary=value, detailed_summary=value)
+        owner.execute('save_conversation', service.save_conversation, title=value, short_summary=value,
+                      raw_dialogue=service.ChatRawDialogueInput(messages=[service.ChatDialogueMessageInput(role='user', content=value)]))
     elif action == 'update':
         owner.execute('update', service.update, id=value, changes={'title': 'updated content'})
     elif action == 'delete':
@@ -103,6 +105,7 @@ class WriteAheadLogTests(unittest.TestCase):
         fixtures.stack.enter_context(patch.object(utils, 'EMBED_MODEL_PATH', model_dir))
         for module in (utils, service):
             fixtures.stack.enter_context(patch.object(module, 'get_embedder', return_value=self.embedder))
+        fixtures.stack.enter_context(patch.object(utils, 'get_embedding_tokenizer', return_value=self.embedder.tokenizer))
         self.coordinator = IndexCoordinator(utils, threading.RLock())
         self.coordinator.initialize()
         directory = fixtures.fixture.db_path.parent
@@ -146,7 +149,7 @@ class WriteAheadLogTests(unittest.TestCase):
             for path in (utils.META_PATH, utils.EMBEDDINGS_PATH, utils.INDEX_PATH):
                 self.assertFalse(path.exists())
         timeline = utils.TIMELINE_PATH.read_text(encoding='utf8')
-        for entry in self.store.db.facts.find():
+        for entry in self.store.db.conversations.find():
             self.assertIn(entry['title'], timeline)
 
     def test_crash_before_and_after_commit_and_each_file(self):
@@ -158,7 +161,7 @@ class WriteAheadLogTests(unittest.TestCase):
                 self.crash('save', boundary, title)
                 self.recover()
                 committed = boundary not in ('wal', 'pending', 'transaction')
-                self.assertEqual(self.store.db.facts.count_documents({'title': title}), int(committed))
+                self.assertEqual(self.store.db.conversations.count_documents({'title': title}), int(committed))
                 self.assertEqual(self.coordinator._revision_doc()['value'], before + int(committed))
                 self.assert_files_match_database()
                 self.recover()
@@ -167,7 +170,7 @@ class WriteAheadLogTests(unittest.TestCase):
     def test_same_id_update_interrupted_recovery_and_delete_last_record(self):
         self.crash('save', 'commit', 'original content')
         self.recover()
-        record_id = self.store.db.facts.find_one()['_id']
+        record_id = self.store.db.conversations.find_one()['_id']
         old_ids = self.store.fetch_ordered_store_entry_ids()
         old_hash = file_hash(utils.EMBEDDINGS_PATH)
         self.crash('update', 'manifest', record_id)
@@ -180,7 +183,7 @@ class WriteAheadLogTests(unittest.TestCase):
         self.assertNotEqual(file_hash(utils.EMBEDDINGS_PATH), old_hash)
         self.assert_files_match_database()
         self.assertEqual(service.search_records('updated content', embedder=self.embedder)[0]['id'], record_id)
-        self.assertEqual(self.store.db.facts.find_one()['title'], 'updated content')
+        self.assertEqual(self.store.db.conversations.find_one()['title'], 'updated content')
         self.crash('delete', 'manifest', record_id)
         self.recover()
         self.assert_files_match_database()
@@ -190,7 +193,7 @@ class WriteAheadLogTests(unittest.TestCase):
 
     def test_corrupt_wal_blocks_search_preserves_evidence_and_allows_details(self):
         self.crash('save', 'commit', 'readable after commit')
-        entry = self.store.db.facts.find_one()
+        entry = self.store.db.conversations.find_one()
         journal = next(utils.WAL_DIR.glob('*.json'))
         raw = journal.read_bytes().replace(b'"format_version": 1', b'"format_version": 2')
         journal.write_bytes(raw)
@@ -221,15 +224,19 @@ class WriteAheadLogTests(unittest.TestCase):
         self.assert_files_match_database()
 
     def test_wal_write_and_file_replacement_failures(self):
-        fields = {'title': 'old content', 'short_summary': 'summary', 'detailed_summary': 'details'}
+        fields = {
+            'title': 'old content',
+            'short_summary': 'summary',
+            'raw_dialogue': service.ChatRawDialogueInput(messages=[service.ChatDialogueMessageInput(role='user', content='details')]),
+        }
         with patch.object(self.coordinator.wal, 'save', side_effect=OSError('disk full')):
             with self.assertRaisesRegex(OSError, 'disk full'):
-                self.coordinator.execute('save_fact', service.save_fact, **fields)
+                self.coordinator.execute('save_conversation', service.save_conversation, **fields)
         self.assertEqual(self.coordinator._revision_doc()['value'], 0)
         self.assertEqual(self.store.count_public_store_entries(), 0)
         self.crash('save', 'commit', 'old content')
         self.recover()
-        record_id = self.store.db.facts.find_one()['_id']
+        record_id = self.store.db.conversations.find_one()['_id']
         previous = file_hash(utils.INDEX_PATH)
         replace = index_integrity.durable_replace
 
@@ -269,7 +276,7 @@ class WriteAheadLogTests(unittest.TestCase):
         from api_http import create_app
 
         self.crash('save', 'commit', 'committed while offline')
-        record_id = self.store.db.facts.find_one()['_id']
+        record_id = self.store.db.conversations.find_one()['_id']
         lock = threading.RLock()
         owner = IndexCoordinator(utils, lock)
         entered = threading.Event()

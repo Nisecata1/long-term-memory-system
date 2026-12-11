@@ -5,7 +5,8 @@ import json
 import os
 import sys
 import urllib.request
-from app_runtime import config_path, load_config, ensure_mongodb, endpoint, status, resolve, file_lock, ensure_no_maintenance
+from app_runtime import (DataDirectoryOwner, config_path, load_config, ensure_mongodb, endpoint,
+                         status, resolve, file_lock, ensure_no_maintenance, instance_id)
 
 
 def serve(path):
@@ -22,7 +23,8 @@ def serve(path):
             raise RuntimeError('This port is already serving a different memory application configuration')
         print(f"Memory application is already running (PID {existing['pid']})");return
     # Held for the lifetime of the process, including cold initialization.
-    with file_lock(runtime/'.application-running.lock',timeout=1):
+    with file_lock(runtime/'.application-running.lock',timeout=1), DataDirectoryOwner(
+            resolve(config["paths"]["data_dir"])) as directory_owner:
         print("长期记忆系统启动中 / Starting memory application",flush=True)
         ensure_mongodb(config)
         import memory_service
@@ -36,8 +38,13 @@ def serve(path):
         coordinator = None
         if utils.STORAGE_BACKEND == 'mongodb':
             from index_integrity import IndexCoordinator
+            from config_service import complete_startup_change
             coordinator = IndexCoordinator(utils, operation_lock)
-            coordinator.start()
+            if directory_owner.unavailable:
+                coordinator.recovery_error = directory_owner.unavailable
+            else:
+                complete_startup_change(config, coordinator)
+                coordinator.start()
         if options.get("preload_model",True) and not (coordinator and (coordinator.recovering or coordinator.recovery_error)):
             utils.get_embedder(utils.resolve_embed_model_path(),utils.resolve_embed_device())
 
@@ -46,7 +53,7 @@ def serve(path):
         def shutdown():
             server_instance.should_exit = True
 
-        app = create_app(memory_service, utils, config, operation_lock, coordinator, shutdown)
+        app = create_app(memory_service, utils, config, operation_lock, coordinator, shutdown, directory_owner)
         message = "记忆系统就绪"
         if coordinator and coordinator.recovering:
             message = "后端正在恢复派生文件，可查询记录详情和恢复状态"
@@ -61,6 +68,9 @@ def serve(path):
         try:
             server_instance.run()
         finally:
+            change_worker = app.state.config_editor.worker
+            if change_worker:
+                change_worker.join()
             if coordinator:
                 coordinator.close()
             worker=utils._BACKGROUND_REBUILD_THREAD
@@ -110,8 +120,11 @@ def main():
             return
     if remaining:parser.error('Unrecognized arguments: '+' '.join(remaining))
     if args.command=='status': print(json.dumps(status(config) or {"status":"stopped"},ensure_ascii=False)); return
-    if not status(config): print('Already stopped'); return
-    request=urllib.request.Request(endpoint(config)+'/shutdown',data=b'{}',method='POST',headers={'Content-Type':'application/json'})
+    active=status(config)
+    if not active: print('Already stopped'); return
+    if active.get('config_instance') and active['config_instance'] != instance_id(config):
+        raise RuntimeError('Another application owns the configured port')
+    request=urllib.request.Request(active.get('active_endpoint',endpoint(config))+'/shutdown',data=b'{}',method='POST',headers={'Content-Type':'application/json'})
     with urllib.request.urlopen(request,timeout=5) as r: print(r.read().decode())
 
 

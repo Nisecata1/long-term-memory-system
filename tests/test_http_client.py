@@ -17,19 +17,19 @@ from frontend.client import ApiError, MemoryClient, api_url
 
 
 class HTTPClientTests(unittest.IsolatedAsyncioTestCase):
-    async def test_remote_prefix_project_mapping_and_edit_fingerprint(self):
+    async def test_remote_prefix_conversation_mapping_and_edit_fingerprint(self):
         requests = []
         def receive(request):
             requests.append(request)
-            return httpx.Response(200, json={"id": "fact-test"})
+            return httpx.Response(200, json={"id": "conv-test"})
         async with MemoryClient("https://memory.example/space/") as client:
             await client.http.aclose()
             client.http = httpx.AsyncClient(base_url=client.url, transport=httpx.MockTransport(receive))
-            await client.call("save_project", {"project_id": "projRegId-test", "title": "经验"})
-            await client.call("update", {"id": "fact-test", "changes": {"title": "新标题"}, "expected_record_hash": "fingerprint"})
-            await client.detail("event-test", message_ids=["m-1", "m-2"])
-        self.assertEqual(str(requests[0].url), "https://memory.example/space/api/v1/projects/projRegId-test/records")
-        self.assertEqual(json.loads(requests[0].content), {"title": "经验"})
+            await client.call("save_conversation", {"title": "会话"})
+            await client.call("update", {"id": "conv-test", "changes": {"title": "新标题"}, "expected_record_hash": "fingerprint"})
+            await client.detail("conv-test", message_ids=["m-1", "m-2"])
+        self.assertEqual(str(requests[0].url), "https://memory.example/space/api/v1/conversations")
+        self.assertEqual(json.loads(requests[0].content), {"title": "会话"})
         self.assertEqual(json.loads(requests[1].content)["expected_record_hash"], "fingerprint")
         self.assertEqual(requests[2].url.params.get_list("message_ids"), ["m-1", "m-2"])
 
@@ -42,7 +42,7 @@ class HTTPClientTests(unittest.IsolatedAsyncioTestCase):
             await client.http.aclose()
             client.http = httpx.AsyncClient(base_url=client.url, transport=httpx.MockTransport(disconnect))
             with self.assertRaises(ApiError):
-                await client.call("save_fact", {"title": "保留草稿"})
+                await client.call("save_conversation", {"title": "保留草稿"})
         self.assertEqual(len(attempts), 1)
 
     async def test_conflict_details_and_address_validation(self):

@@ -2,16 +2,21 @@
 
 import hashlib
 import inspect
+from ipaddress import ip_address
 import json
 import logging
 import os
 from typing import Any, Literal
+from urllib.parse import urlsplit
 
-from fastapi import Depends, FastAPI, Query
+from fastapi import Depends, FastAPI, Header, Query, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, ConfigDict, create_model
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, create_model
 from starlette.exceptions import HTTPException
+from app_runtime import instance_id
+from config_service import ConfigEditor
+from config_settings import ConfigError
 
 log = logging.getLogger(__name__)
 
@@ -39,6 +44,31 @@ class PatchRequest(BaseModel):
     expected_record_hash: str | None = None
 
 
+class ConfigPatchRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    expected_revision: str = Field(min_length=1)
+    changes: dict[str, Any]
+    move_existing_data: StrictBool = False
+
+
+def local_config_access(request: Request):
+    # Browsers supply Origin; checking Host also protects a loopback listener from DNS rebinding.
+    hosts = {"localhost", "127.0.0.1", "::1"}
+    origin = request.headers.get("origin")
+    peer = request.client.host if request.client else ""
+    try:
+        remote_peer = not ip_address(peer).is_loopback
+    except ValueError:
+        # In-process ASGI transports have a symbolic peer, not a network socket.
+        remote_peer = False
+    try:
+        local_origin = not origin or (urlsplit(origin).scheme in {"http", "https"} and urlsplit(origin).hostname in hosts)
+    except ValueError:
+        local_origin = False
+    if remote_peer or request.url.hostname not in hosts or not local_origin:
+        raise ApiProblem(403, "CONFIG_FORBIDDEN", "请从本机访问配置接口。")
+
+
 def request_model(function, exclude=()):
     """Use the business function's existing validation and field descriptions."""
     # Python 3.10 get_type_hints adds an outer Optional for None defaults and
@@ -63,12 +93,19 @@ def record_hash(record):
     return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
 
 
-def create_app(service, utils, config, operation_lock, coordinator=None, shutdown=None):
+def create_app(service, utils, config, operation_lock, coordinator=None, shutdown=None, directory_owner=None):
     app = FastAPI(title="长期记忆 HTTP API", version="1.0.0")
     app.state.service = service
     app.state.operation_lock = operation_lock
     app.state.coordinator = coordinator
     app.state.shutdown = shutdown
+    editor = ConfigEditor(service, utils, config, operation_lock, coordinator, directory_owner)
+    app.state.config_editor = editor
+
+    @app.exception_handler(ConfigError)
+    async def config_error_handler(request, error):
+        return await problem_handler(request, ApiProblem(error.status, error.code, str(error),
+                                     {"field": error.field} if error.field else None))
 
     @app.exception_handler(ApiProblem)
     async def problem_handler(request, error):
@@ -130,6 +167,8 @@ def create_app(service, utils, config, operation_lock, coordinator=None, shutdow
         return {
             "application": "memory-rag", "status": availability.get(integrity, "ready"), "api_version": "1",
             "pid": os.getpid(), "config_fingerprint": config.get("_fingerprint"),
+            "config_instance": instance_id(config) if config.get("_path") else None,
+            "server_name": config.get("server", {}).get("name", "long-term-memory-system"),
             "backend": utils.STORAGE_BACKEND,
             "database": config.get("storage", {}).get("mongodb", {}).get("database"),
             "managed_writes_only": config.get("security", {}).get("managed_writes_only", bool(coordinator)),
@@ -152,6 +191,21 @@ def create_app(service, utils, config, operation_lock, coordinator=None, shutdow
     # Every business route resolves its caller through this common dependency.
     from fastapi import APIRouter
     router = APIRouter(prefix="/api/v1", dependencies=[Depends(current_identity)])
+
+    @router.get("/config", operation_id="get_config", dependencies=[Depends(local_config_access)])
+    def get_config():
+        return editor.read()
+
+    @router.patch("/config", operation_id="update_config", dependencies=[Depends(local_config_access)],
+                  responses={202: {"description": "目录切换已开始，可用 GET /api/v1/config 查看进度"}})
+    def update_config(body: ConfigPatchRequest, response: Response,
+                      idempotency_key: str | None = Header(None, max_length=128)):
+        move = body.move_existing_data if "move_existing_data" in body.model_fields_set else None
+        try:
+            result, response.status_code = editor.update(body.changes, body.expected_revision, move, idempotency_key)
+            return result
+        except TimeoutError as exc:
+            raise ApiProblem(409, "CONFIG_BUSY", "配置正在由其他操作修改，请稍后重试。") from exc
 
     @router.get("/status", operation_id="application_status")
     def status():
@@ -178,14 +232,14 @@ def create_app(service, utils, config, operation_lock, coordinator=None, shutdow
 
     @router.get("/memories", operation_id="list_memories")
     def list_memories(
-        kind: Literal["fact", "chat_event", "project_registry", "project_record"] | None = None,
-        project_id: str | None = None, keyword: str = "",
+        kind: Literal["conversation"] | None = None,
+        keyword: str = "",
         page: int = Query(1, ge=1), page_size: int = Query(20, ge=1, le=100),
     ):
         try:
             with operation_lock:
                 return utils.get_memory_store().list_public_entries(
-                    kind=kind, project_id=project_id, keyword=keyword, page=page, page_size=page_size,
+                    kind=kind, keyword=keyword, page=page, page_size=page_size,
                 )
         except Exception as error:
             log.exception("Memory listing failed")
@@ -208,7 +262,7 @@ def create_app(service, utils, config, operation_lock, coordinator=None, shutdow
     def get_memory(record_id: str, full_dialogue: bool = False, message_ids: list[str] | None = Query(None)):
         with operation_lock:
             record = get_record(record_id, full_dialogue, message_ids)
-            complete = full_dialogue or record["memory_kind"] != "chat_event" or isinstance(record.get("raw_dialogue"), str)
+            complete = full_dialogue or record["memory_kind"] != "conversation" or isinstance(record.get("raw_dialogue"), str)
             return {"record": record, "record_hash": record_hash(record) if complete else None}
 
     @router.patch("/memories/{record_id}", operation_id="update")
@@ -226,10 +280,7 @@ def create_app(service, utils, config, operation_lock, coordinator=None, shutdow
     # Request models and their JSON schemas come from the existing operation signatures.
     SearchRequest = request_model(service.search)
     DetailsRequest = request_model(service.get_details_by_ids)
-    FactRequest = request_model(service.save_fact)
-    ChatRequest = request_model(service.save_chatEvent)
-    ProjectRequest = request_model(service.create_project)
-    ProjectRecordRequest = request_model(service.save_project, exclude=("project_id",))
+    ConversationRequest = request_model(service.save_conversation)
     DeleteRequest = request_model(service.delete_by_ids)
 
     @router.post("/search", operation_id="search")
@@ -240,21 +291,9 @@ def create_app(service, utils, config, operation_lock, coordinator=None, shutdow
     def details(body: DetailsRequest):
         return invoke("get_details_by_ids", **arguments(body))
 
-    @router.post("/facts", operation_id="save_fact")
-    def save_fact(body: FactRequest):
-        return invoke("save_fact", **arguments(body))
-
-    @router.post("/chat-events", operation_id="save_chatEvent")
-    def save_chat(body: ChatRequest):
-        return invoke("save_chatEvent", **arguments(body))
-
-    @router.post("/projects", operation_id="create_project")
-    def create_project(body: ProjectRequest):
-        return invoke("create_project", **arguments(body))
-
-    @router.post("/projects/{project_id}/records", operation_id="save_project")
-    def save_project(project_id: str, body: ProjectRecordRequest):
-        return invoke("save_project", project_id=project_id, **arguments(body))
+    @router.post("/conversations", operation_id="save_conversation")
+    def save_conversation(body: ConversationRequest):
+        return invoke("save_conversation", **arguments(body))
 
     @router.post("/memories/batch-delete", operation_id="delete_by_ids")
     def batch_delete(body: DeleteRequest):
