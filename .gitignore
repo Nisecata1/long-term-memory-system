@@ -24,3 +24,7 @@ wal/*
 *.yaml.listen.json
 *.yaml.reindex.json
 *.yaml.directories.json
+
+# Static analysis and formatting caches.
+.mypy_cache/
+.ruff_cache/

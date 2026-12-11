@@ -14,9 +14,9 @@ from pathlib import Path
 from typing import Any
 from unittest.mock import patch
 
-from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 
+from mcp import ClientSession, StdioServerParameters
 
 ROOT = Path(__file__).resolve().parents[1]
 WORKER = Path(__file__).with_name("concurrent_stdio_worker.py")
@@ -54,7 +54,7 @@ class StdioSessionPool:
         self.operation_log_path = self.root / "operation-log.jsonl"
         self.stderr_sink = None
 
-    async def __aenter__(self) -> "StdioSessionPool":
+    async def __aenter__(self) -> StdioSessionPool:
         previous_pid_lines = 0
         if self.pid_log_path.exists():
             previous_pid_lines = len(self.pid_log_path.read_text(encoding="ascii").splitlines())
@@ -64,7 +64,9 @@ class StdioSessionPool:
             "PYTHONPATH": str(ROOT),
             **self.extra_env,
         }
-        self.stderr_sink = open(os.devnull, "w", encoding="utf-8")
+        self.stderr_sink = self.stack.enter_context(
+            Path(os.devnull).open("w", encoding="utf-8")  # noqa: SIM115
+        )
         try:
             for _ in range(self.size):
                 params = StdioServerParameters(
@@ -87,7 +89,9 @@ class StdioSessionPool:
             if self.pid_log_path.exists():
                 pid_lines = self.pid_log_path.read_text(encoding="ascii").splitlines()
                 if len(pid_lines) >= previous_pid_lines + self.size:
-                    self.worker_pids = [int(line) for line in pid_lines[previous_pid_lines:previous_pid_lines + self.size]]
+                    self.worker_pids = [
+                        int(line) for line in pid_lines[previous_pid_lines : previous_pid_lines + self.size]
+                    ]
                     break
             await asyncio.sleep(0.01)
         if len(self.worker_pids) != self.size:
@@ -174,13 +178,18 @@ class StdioSessionPoolTests(unittest.TestCase):
                 closed["session"] = True
 
         with tempfile.TemporaryDirectory() as directory:
+
             async def check() -> None:
                 pool = StdioSessionPool(Path(directory), 1)
                 with self.assertRaisesRegex(TimeoutError, "initialization timed out"):
                     async with pool:
                         self.fail("failed initialization entered the pool")
                 self.assertIsNone(pool.stderr_sink)
-            with patch.object(sys.modules[__name__], "stdio_client", fake_stdio), patch.object(sys.modules[__name__], "ClientSession", FailedSession):
+
+            with (
+                patch.object(sys.modules[__name__], "stdio_client", fake_stdio),
+                patch.object(sys.modules[__name__], "ClientSession", FailedSession),
+            ):
                 asyncio.run(check())
         self.assertEqual(closed, {"streams": True, "session": True})
 
@@ -278,7 +287,10 @@ class CrossProcessWriteTests(unittest.TestCase):
         return {
             "title": f"Concurrent {marker}",
             "short_summary": f"Concurrent save {marker}",
-            "raw_dialogue": {"schema_version": 1, "messages": [{"role": "user", "content": f"Independent stdio worker wrote {marker}."}]},
+            "raw_dialogue": {
+                "schema_version": 1,
+                "messages": [{"role": "user", "content": f"Independent stdio worker wrote {marker}."}],
+            },
             "tags": ["concurrency-test", marker],
         }
 
@@ -376,11 +388,19 @@ class CrossProcessWriteTests(unittest.TestCase):
             results.extend(
                 self._run_batches(
                     3,
-                    [[
-                        ("save_conversation", self._save_arguments(round_index, 100)),
-                        ("update", {"id": "conv-concurrency-seed", "changes": {"title": f"cross-update-{round_index}"}}),
-                        ("delete_by_ids", {"ids": [victim_id]}),
-                    ]],
+                    [
+                        [
+                            ("save_conversation", self._save_arguments(round_index, 100)),
+                            (
+                                "update",
+                                {
+                                    "id": "conv-concurrency-seed",
+                                    "changes": {"title": f"cross-update-{round_index}"},
+                                },
+                            ),
+                            ("delete_by_ids", {"ids": [victim_id]}),
+                        ]
+                    ],
                 )
             )
         errors = [result for result in results if "_error" in result]
@@ -403,8 +423,12 @@ class CrossProcessWriteTests(unittest.TestCase):
             # Import/initialize the client before the lock window starts.
             async with StdioSessionPool(self.root, 1) as pool:
                 holder = subprocess.Popen(
-                    self._worker_command("hold_db_lock"), cwd=ROOT, env=env,
-                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                    self._worker_command("hold_db_lock"),
+                    cwd=ROOT,
+                    env=env,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    text=True,
                 )
                 try:
                     deadline = time.monotonic() + 30
@@ -451,12 +475,17 @@ class CrossProcessWriteTests(unittest.TestCase):
         async def runner() -> tuple[dict[str, Any], dict[str, Any]]:
             async with StdioSessionPool(self.root, 2, extra_env=env) as pool:
                 update_task = asyncio.create_task(
-                    pool.call(0, "update", {"id": "conv-concurrency-seed", "changes": {"title": "rebuild trigger"}})
+                    pool.call(
+                        0, "update", {"id": "conv-concurrency-seed", "changes": {"title": "rebuild trigger"}}
+                    )
                 )
                 for _ in range(40):
                     await asyncio.sleep(0.05)
                     state_path = self.root / "data" / "rebuild_state.json"
-                    if state_path.exists() and json.loads(state_path.read_text(encoding="utf-8")).get("state") == "running":
+                    if (
+                        state_path.exists()
+                        and json.loads(state_path.read_text(encoding="utf-8")).get("state") == "running"
+                    ):
                         break
                 search_result = await pool.call(1, "search", {"query": "rebuild trigger"})
                 update_result = await update_task

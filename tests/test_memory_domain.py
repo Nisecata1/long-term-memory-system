@@ -4,8 +4,8 @@ import builtins
 import copy
 import importlib.util
 import json
-from pathlib import Path
 import unittest
+from pathlib import Path
 from unittest.mock import patch
 
 import memory_domain as domain
@@ -16,7 +16,11 @@ def dialogue(count: int) -> dict:
         "schema_version": 1,
         "metadata": {"session_id": "source", "nested": {"tags": ["original"]}},
         "messages": [
-            {"message_id": f"m-{index}", "role": "user" if index % 2 == 0 else "assistant", "content": f"message {index}"}
+            {
+                "message_id": f"m-{index}",
+                "role": "user" if index % 2 == 0 else "assistant",
+                "content": f"message {index}",
+            }
             for index in range(count)
         ],
     }
@@ -43,7 +47,14 @@ class MemoryDomainTests(unittest.TestCase):
         narrow = domain.build_dialogue_context(source, ["m-50"], return_message_num=1)
         wide = domain.build_dialogue_context(source, ["m-50"], return_message_num=25)
         default = domain.build_dialogue_context(source, ["m-50"])
-        self.assertEqual([narrow["context"]["returned_messages"], wide["context"]["returned_messages"], default["context"]["returned_messages"]], [3, 51, 21])
+        self.assertEqual(
+            [
+                narrow["context"]["returned_messages"],
+                wide["context"]["returned_messages"],
+                default["context"]["returned_messages"],
+            ],
+            [3, 51, 21],
+        )
         self.assertEqual(source, before)
         self.assertEqual(wide["metadata"], source["metadata"])
 
@@ -72,7 +83,10 @@ class MemoryDomainTests(unittest.TestCase):
         self.assertEqual(domain.resolve_message_top_k(1, default_message_top_k=7), 1)
 
     def test_normalization_preserves_generated_identity_and_copies_metadata(self) -> None:
-        source = {"metadata": {"nested": {"values": [1]}}, "messages": [{"role": " USER ", "content": "  line 1\r\nline 2  ", "metadata": {"tags": ["x"]}}]}
+        source = {
+            "metadata": {"nested": {"values": [1]}},
+            "messages": [{"role": " USER ", "content": "  line 1\r\nline 2  ", "metadata": {"tags": ["x"]}}],
+        }
         normalized = domain.normalize_raw_dialogue(source)
         repeated = domain.normalize_raw_dialogue(copy.deepcopy(source))
         self.assertEqual(normalized, repeated)
@@ -86,14 +100,20 @@ class MemoryDomainTests(unittest.TestCase):
     def test_normalization_rejects_bad_metadata_and_duplicate_ids(self) -> None:
         for invalid in [float("nan"), object()]:
             with self.subTest(invalid=type(invalid)), self.assertRaisesRegex(ValueError, "JSON-serializable"):
-                domain.normalize_raw_dialogue({"messages": [{"role": "user", "content": "x", "metadata": {"bad": invalid}}]})
+                domain.normalize_raw_dialogue(
+                    {"messages": [{"role": "user", "content": "x", "metadata": {"bad": invalid}}]}
+                )
         source = dialogue(2)
         source["messages"][1]["message_id"] = "m-0"
         with self.assertRaisesRegex(ValueError, "duplicate message_id"):
             domain.normalize_raw_dialogue(source)
 
     def test_schema_and_roles_can_be_supplied_without_configuration_import(self) -> None:
-        normalized = domain.normalize_raw_dialogue({"schema_version": 2, "messages": [{"role": "tool", "content": "raw"}]}, schema_version=2, roles=("tool",))
+        normalized = domain.normalize_raw_dialogue(
+            {"schema_version": 2, "messages": [{"role": "tool", "content": "raw"}]},
+            schema_version=2,
+            roles=("tool",),
+        )
         self.assertEqual(normalized["schema_version"], 2)
         self.assertEqual(normalized["messages"][0]["role"], "tool")
         self.assertEqual(domain.normalize_raw_dialogue(" old\r\ntext ", allow_legacy=True), "old\ntext")
@@ -101,10 +121,16 @@ class MemoryDomainTests(unittest.TestCase):
             domain.normalize_raw_dialogue("old text")
 
     def test_summary_limit_and_json_serialization_are_independent_of_runtime(self) -> None:
-        self.assertEqual(domain.build_short_summary("Title", "标题：Title\n问题：Detailed explanation", max_length=8), "Detailed...")
+        self.assertEqual(
+            domain.build_short_summary("Title", "标题：Title\n问题：Detailed explanation", max_length=8),
+            "Detailed...",
+        )
         self.assertEqual(domain.build_short_summary("Title", "unused", " a\n b ", max_length=20), "a b")
         self.assertEqual(domain.normalize_list([" one ", "", "one", "two"]), ["one", "two"])
-        self.assertEqual(json.loads(json.dumps(domain.normalize_raw_dialogue(dialogue(2)), ensure_ascii=False)), dialogue(2))
+        self.assertEqual(
+            json.loads(json.dumps(domain.normalize_raw_dialogue(dialogue(2)), ensure_ascii=False)),
+            dialogue(2),
+        )
 
     def test_normalize_source_paths_handles_slashes_prefixes_case_and_uris(self) -> None:
         raw_paths = [

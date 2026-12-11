@@ -15,8 +15,8 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-import memory_service as server
-import server_utils as utils
+import memory_service as server  # noqa: E402
+import server_utils as utils  # noqa: E402
 
 
 class CharacterTokenizer:
@@ -96,7 +96,10 @@ def seed_database() -> None:
         memory_kind="conversation",
         title="concurrency seed",
         short_summary="seed summary",
-        raw_dialogue={"schema_version": 1, "messages": [{"message_id": "m-seed", "role": "user", "content": "seed details"}]},
+        raw_dialogue={
+            "schema_version": 1,
+            "messages": [{"message_id": "m-seed", "role": "user", "content": "seed details"}],
+        },
         tags=["concurrency-seed"],
         validate_reference_doc_path=False,
     )
@@ -182,6 +185,7 @@ def main() -> None:
         return
     configure_runtime()
     from stdio_service_fixture import build_server
+
     build_server(server).run("stdio")
 
 

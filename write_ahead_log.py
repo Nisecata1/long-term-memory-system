@@ -1,20 +1,23 @@
 """Durable file publication and checksummed application write-ahead records."""
+
 from __future__ import annotations
 
-from contextlib import contextmanager
-from contextvars import ContextVar
-from dataclasses import dataclass
 import hashlib
 import json
 import os
-from pathlib import Path
 import re
 import time
-from typing import TYPE_CHECKING, Callable
 import uuid
+from collections.abc import Callable, Iterable, Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
+from dataclasses import dataclass
+from pathlib import Path
+from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
     from index_integrity import IndexCoordinator
+
 
 def _sync_directory(directory: Path) -> None:
     if os.name != "nt":
@@ -96,7 +99,7 @@ current_write: ContextVar[WriteScope | None] = ContextVar("memory_write", defaul
 
 
 @contextmanager
-def writing(coordinator, name: str, record: dict | None = None):
+def writing(coordinator: Any, name: str, record: dict[str, Any] | None = None) -> Iterator[WriteScope]:
     scope = WriteScope(coordinator, name, record)
     token = current_write.set(scope)
     try:
@@ -136,10 +139,12 @@ def _digest(record: dict) -> str:
 
 
 class WriteAheadLog:
-    def __init__(self, directory: Path):
+    """Durable on-disk WAL journal manager for pending database/index operations."""
+
+    def __init__(self, directory: Path) -> None:
         self.directory = directory
 
-    def path(self, record: dict) -> Path:
+    def path(self, record: dict[str, Any]) -> Path:
         return self.directory / (record["operation_id"] + ".json")
 
     def pending(self) -> bool:
@@ -152,13 +157,13 @@ class WriteAheadLog:
                 if re.fullmatch(r"[0-9a-f]{32}\.json\.(tmp|removed)", path.name):
                     path.unlink(missing_ok=True)
 
-    def save(self, record: dict) -> None:
+    def save(self, record: dict[str, Any]) -> None:
         path = self.path(record)
         envelope = {"record": record, "sha256": _digest(record)}
         data = json.dumps(envelope, ensure_ascii=False, indent=2).encode("utf-8")
         write_file(path, lambda dest: dest.write_bytes(data), temporary=path.with_suffix(".json.tmp"))
 
-    def load(self) -> dict | None:
+    def load(self) -> dict[str, Any] | None:
         paths = list(self.directory.glob("*.json"))
         if not paths:
             return None
@@ -167,15 +172,19 @@ class WriteAheadLog:
         path = paths[0]
         try:
             envelope = json.loads(path.read_bytes())
-            record = envelope["record"]
-            if (record["format_version"] != 1 or not re.fullmatch("[0-9a-f]{32}", path.stem)
-                    or record["operation_id"] != path.stem or envelope["sha256"] != _digest(record)):
+            record: dict[str, Any] = envelope["record"]
+            if (
+                record["format_version"] != 1
+                or not re.fullmatch("[0-9a-f]{32}", path.stem)
+                or record["operation_id"] != path.stem
+                or envelope["sha256"] != _digest(record)
+            ):
                 raise ValueError("Invalid WAL checksum, version or operation ID")
         except (KeyError, TypeError, ValueError) as error:
             raise RuntimeError(f"Invalid WAL record: {path.name}. {error}") from error
         return record
 
-    def discard(self, record: dict, paths) -> None:
+    def discard(self, record: dict[str, Any], paths: Iterable[Path]) -> None:
         token = record["operation_id"]
         for path in paths:
             stage_path(path, token).unlink(missing_ok=True)

@@ -14,8 +14,8 @@ import yaml
 from pydantic import ValidationError
 
 import memory_service as server
-from api_http import request_model
 import server_utils as utils
+from api_http import request_model
 
 
 def dialogue(count: int) -> dict:
@@ -41,10 +41,10 @@ def returned_ids(view: dict) -> list[str]:
 
 class DialogueContextTests(unittest.TestCase):
     def setUp(self) -> None:
-        self._sqlite_backend_patch=patch.object(utils, "STORAGE_BACKEND", "sqlite")
+        self._sqlite_backend_patch = patch.object(utils, "STORAGE_BACKEND", "sqlite")
         self._sqlite_backend_patch.start()
         self.addCleanup(self._sqlite_backend_patch.stop)
-        self._sqlite_service_patch=patch.object(server, "STORAGE_BACKEND", "sqlite")
+        self._sqlite_service_patch = patch.object(server, "STORAGE_BACKEND", "sqlite")
         self._sqlite_service_patch.start()
         self.addCleanup(self._sqlite_service_patch.stop)
         self.stack = ExitStack()
@@ -67,12 +67,16 @@ class DialogueContextTests(unittest.TestCase):
                         {key: value} if key == "returnMessageNum" else {},
                     )
         self.assertEqual(
-            utils.parse_dialogue_return_config({"message_score_gap": 0, "message_top_k": 1}, {"returnMessageNum": 0}),
+            utils.parse_dialogue_return_config(
+                {"message_score_gap": 0, "message_top_k": 1}, {"returnMessageNum": 0}
+            ),
             (0.0, 0, 1),
         )
         for old_limit in (40, 1, None, False, "obsolete"):
             with self.subTest(old_limit=old_limit):
-                self.assertEqual(utils.parse_dialogue_return_config({}, {"max_total_messages": old_limit}), (0.2, 10, 3))
+                self.assertEqual(
+                    utils.parse_dialogue_return_config({}, {"max_total_messages": old_limit}), (0.2, 10, 3)
+                )
 
     def test_message_limit_default_override_and_strict_validation(self) -> None:
         with patch.object(utils, "MESSAGE_TOP_K", 5):
@@ -103,10 +107,20 @@ class DialogueContextTests(unittest.TestCase):
                 config["results"].update(returnMessageNum=3, max_total_messages=9)
                 path.write_text(yaml.safe_dump(config), encoding="utf-8")
                 changed = utils.load_project_config()
-        self.assertEqual((defaults["message_score_gap"], defaults["return_message_num"], defaults["message_top_k"]), (0.2, 10, 3))
-        self.assertEqual((changed["message_score_gap"], changed["return_message_num"], changed["message_top_k"]), (0.05, 3, 5))
+        self.assertEqual(
+            (defaults["message_score_gap"], defaults["return_message_num"], defaults["message_top_k"]),
+            (0.2, 10, 3),
+        )
+        self.assertEqual(
+            (changed["message_score_gap"], changed["return_message_num"], changed["message_top_k"]),
+            (0.05, 3, 5),
+        )
         self.assertNotIn("max_total_messages", changed)
-        for key in ("retrieval_field_candidates", "conversation_chunk_max_tokens", "conversation_chunk_overlap_tokens"):
+        for key in (
+            "retrieval_field_candidates",
+            "conversation_chunk_max_tokens",
+            "conversation_chunk_overlap_tokens",
+        ):
             self.assertEqual(defaults[key], changed[key])
         for loaded in (defaults, changed):
             self.assertEqual("|".join(loaded["retrieval_field_candidates"]), utils.RETRIEVAL_FIELD_SIGNATURE)
@@ -118,31 +132,53 @@ class DialogueContextTests(unittest.TestCase):
     def test_score_boundary_ties_and_limit(self) -> None:
         scores = {"late": (0.8, 11), "early": (0.8, 0), "boundary": (0.6, 22), "outside": (0.599, 33)}
         selected = utils.select_matched_messages(scores)
-        self.assertEqual(selected, [
-            {"message_id": "early", "score": 0.8},
-            {"message_id": "late", "score": 0.8},
-            {"message_id": "boundary", "score": 0.6},
-        ])
+        self.assertEqual(
+            selected,
+            [
+                {"message_id": "early", "score": 0.8},
+                {"message_id": "late", "score": 0.8},
+                {"message_id": "boundary", "score": 0.6},
+            ],
+        )
         scores = {f"msg-{i}": (0.5, i * 11) for i in reversed(range(60))}
-        self.assertEqual([item["message_id"] for item in utils.select_matched_messages(scores)], [f"msg-{i}" for i in range(3)])
+        self.assertEqual(
+            [item["message_id"] for item in utils.select_matched_messages(scores)],
+            [f"msg-{i}" for i in range(3)],
+        )
         self.assertEqual(len(utils.select_matched_messages(scores, 50)), 50)
         with patch.object(utils, "MESSAGE_SCORE_GAP", 0):
-            self.assertEqual(utils.select_matched_messages({"a": (0.8, 0), "b": (0.8 - 1e-8, 11)}), [{"message_id": "a", "score": 0.8}])
+            self.assertEqual(
+                utils.select_matched_messages({"a": (0.8, 0), "b": (0.8 - 1e-8, 11)}),
+                [{"message_id": "a", "score": 0.8}],
+            )
 
     def test_distance_boundary_and_rejected_candidates_do_not_suppress(self) -> None:
         scores = {"best": (0.95, 20), "inside": (0.94, 30), "next": (0.9, 31), "far": (0.8, 80)}
-        self.assertEqual([item["message_id"] for item in utils.select_matched_messages(scores)], ["best", "next", "far"])
+        self.assertEqual(
+            [item["message_id"] for item in utils.select_matched_messages(scores)], ["best", "next", "far"]
+        )
         self.assertEqual(len(utils.select_matched_messages(scores, 1)), 1)
         chain = {"a": (0.9, 0), "b": (0.89, 10), "c": (0.88, 20)}
         self.assertEqual([item["message_id"] for item in utils.select_matched_messages(chain)], ["a", "c"])
         self.assertEqual(utils.select_matched_messages({}), [])
 
     def test_nonfinite_scores_negative_scores_and_id_tiebreak(self) -> None:
-        scores = {"nan": (float("nan"), 0), "inf": (float("inf"), 30), "negative-inf": (float("-inf"), 40), "b": (-0.1, 10), "a": (-0.1, 10), "later": (-0.2, 11)}
+        scores = {
+            "nan": (float("nan"), 0),
+            "inf": (float("inf"), 30),
+            "negative-inf": (float("-inf"), 40),
+            "b": (-0.1, 10),
+            "a": (-0.1, 10),
+            "later": (-0.2, 11),
+        }
         with patch.object(utils, "RETURN_MESSAGE_NUM", 0):
-            self.assertEqual(utils.select_matched_messages(scores), [
-                {"message_id": "a", "score": -0.1}, {"message_id": "later", "score": -0.2},
-            ])
+            self.assertEqual(
+                utils.select_matched_messages(scores),
+                [
+                    {"message_id": "a", "score": -0.1},
+                    {"message_id": "later", "score": -0.2},
+                ],
+            )
 
     def test_single_window_preserves_original_messages_and_metadata(self) -> None:
         source = dialogue(100)
@@ -151,7 +187,9 @@ class DialogueContextTests(unittest.TestCase):
         self.assertEqual(returned_ids(view), [f"msg-{i}" for i in range(40, 61)])
         self.assertEqual(view["messages"][1:-1], source["messages"][40:61])
         self.assertEqual(view["metadata"], source["metadata"])
-        self.assertEqual([item["omitted_count"] for item in view["messages"] if "omitted_count" in item], [40, 39])
+        self.assertEqual(
+            [item["omitted_count"] for item in view["messages"] if "omitted_count" in item], [40, 39]
+        )
         self.assertEqual(view["context"]["returned_messages"], 21)
         self.assertTrue(view["context"]["truncated"])
         self.assertEqual(source, before)
@@ -159,7 +197,10 @@ class DialogueContextTests(unittest.TestCase):
     def test_edges_small_dialogue_and_zero_radius(self) -> None:
         for anchor, expected in (("msg-0", range(11)), ("msg-49", range(39, 50))):
             with self.subTest(anchor=anchor):
-                self.assertEqual(returned_ids(utils.build_dialogue_context(dialogue(50), [anchor])), [f"msg-{i}" for i in expected])
+                self.assertEqual(
+                    returned_ids(utils.build_dialogue_context(dialogue(50), [anchor])),
+                    [f"msg-{i}" for i in expected],
+                )
         view = utils.build_dialogue_context(dialogue(3), ["msg-1"])
         self.assertFalse(view["context"]["truncated"])
         self.assertEqual(len(view["messages"]), 3)
@@ -168,7 +209,10 @@ class DialogueContextTests(unittest.TestCase):
 
     def test_overlapping_and_adjacent_windows_have_no_internal_omission(self) -> None:
         with patch.object(utils, "RETURN_MESSAGE_NUM", 2):
-            for anchors, expected in ((["msg-10", "msg-12"], range(8, 15)), (["msg-10", "msg-15"], range(8, 18))):
+            for anchors, expected in (
+                (["msg-10", "msg-12"], range(8, 15)),
+                (["msg-10", "msg-15"], range(8, 18)),
+            ):
                 with self.subTest(anchors=anchors):
                     view = utils.build_dialogue_context(dialogue(30), anchors)
                     self.assertEqual(returned_ids(view), [f"msg-{i}" for i in expected])
@@ -180,14 +224,20 @@ class DialogueContextTests(unittest.TestCase):
         omissions = [item for item in view["messages"] if item.get("type") == "omission"]
         self.assertEqual([item["omitted_count"] for item in omissions], [8, 25, 7])
         self.assertTrue(all("role" not in item and "message_id" not in item for item in omissions))
-        self.assertEqual(sum(item["omitted_count"] for item in omissions) + view["context"]["returned_messages"], 50)
+        self.assertEqual(
+            sum(item["omitted_count"] for item in omissions) + view["context"]["returned_messages"], 50
+        )
 
     def test_three_windows_are_complete_without_40_message_cap(self) -> None:
         view = utils.build_dialogue_context(dialogue(120), ["msg-20", "msg-60", "msg-100"])
         self.assertEqual(view["context"]["returned_messages"], 63)
         self.assertEqual(view["context"]["omitted_anchor_count"], 0)
-        self.assertEqual(returned_ids(view), [f"msg-{i}" for start in (10, 50, 90) for i in range(start, start + 21)])
-        self.assertEqual(sum(item["omitted_count"] for item in view["messages"] if item.get("type") == "omission"), 57)
+        self.assertEqual(
+            returned_ids(view), [f"msg-{i}" for start in (10, 50, 90) for i in range(start, start + 21)]
+        )
+        self.assertEqual(
+            sum(item["omitted_count"] for item in view["messages"] if item.get("type") == "omission"), 57
+        )
 
     def test_representative_windows_can_overlap(self) -> None:
         view = utils.build_dialogue_context(dialogue(60), ["msg-20", "msg-35"])
@@ -228,26 +278,50 @@ class DialogueContextTests(unittest.TestCase):
 
 class DialogueDetailIntegrationTests(unittest.TestCase):
     def setUp(self) -> None:
-        self._sqlite_backend_patch=patch.object(utils, "STORAGE_BACKEND", "sqlite")
+        self._sqlite_backend_patch = patch.object(utils, "STORAGE_BACKEND", "sqlite")
         self._sqlite_backend_patch.start()
         self.addCleanup(self._sqlite_backend_patch.stop)
-        self._sqlite_service_patch=patch.object(server, "STORAGE_BACKEND", "sqlite")
+        self._sqlite_service_patch = patch.object(server, "STORAGE_BACKEND", "sqlite")
         self._sqlite_service_patch.start()
         self.addCleanup(self._sqlite_service_patch.stop)
         self.stack = ExitStack()
         self.addCleanup(self.stack.close)
         root = Path(self.stack.enter_context(tempfile.TemporaryDirectory()))
         for name, path in {
-            "AI_MEMORY_DIR": root, "DATA_DIR": root, "SQLITE_PATH": root / "memory.db",
-            "WRITE_LOCK_PATH": root / "write.lock", "REBUILD_STATE_PATH": root / "rebuild_state.json",
+            "AI_MEMORY_DIR": root,
+            "DATA_DIR": root,
+            "SQLITE_PATH": root / "memory.db",
+            "WRITE_LOCK_PATH": root / "write.lock",
+            "REBUILD_STATE_PATH": root / "rebuild_state.json",
         }.items():
             self.stack.enter_context(patch.object(utils, name, path))
         self.raw = dialogue(80)
         times = {"created_at": "2026-01-01T00:00:00", "updated_at": "2026-01-01T00:00:00"}
         self.entries = [
-            {"id": "eventMemId-a", **times, **utils.build_payload(memory_kind="conversation", title="a", short_summary="a", raw_dialogue=self.raw)},
-            {"id": "eventMemId-b", **times, **utils.build_payload(memory_kind="conversation", title="b", short_summary="b", raw_dialogue=dialogue(80))},
-            {"id": "convMemId-c", **times, **utils.build_payload(memory_kind="conversation", title="short conv", short_summary="short summary", raw_dialogue=dialogue(2))},
+            {
+                "id": "eventMemId-a",
+                **times,
+                **utils.build_payload(
+                    memory_kind="conversation", title="a", short_summary="a", raw_dialogue=self.raw
+                ),
+            },
+            {
+                "id": "eventMemId-b",
+                **times,
+                **utils.build_payload(
+                    memory_kind="conversation", title="b", short_summary="b", raw_dialogue=dialogue(80)
+                ),
+            },
+            {
+                "id": "convMemId-c",
+                **times,
+                **utils.build_payload(
+                    memory_kind="conversation",
+                    title="short conv",
+                    short_summary="short summary",
+                    raw_dialogue=dialogue(2),
+                ),
+            },
         ]
         with closing(sqlite3.connect(utils.SQLITE_PATH)) as connection:
             connection.row_factory = sqlite3.Row
@@ -260,8 +334,12 @@ class DialogueDetailIntegrationTests(unittest.TestCase):
         result = server.get_details_by_ids(ids, {"eventMemId-a": ["msg-20"], "eventMemId-b": ["msg-60"]})
         self.assertEqual(result["missing_ids"], ["missing-id"])
         self.assertEqual([entry["id"] for entry in result["records"]], ids[:-1])
-        self.assertEqual(returned_ids(result["records"][0]["raw_dialogue"]), [f"msg-{i}" for i in range(50, 71)])
-        self.assertEqual(returned_ids(result["records"][2]["raw_dialogue"]), [f"msg-{i}" for i in range(10, 31)])
+        self.assertEqual(
+            returned_ids(result["records"][0]["raw_dialogue"]), [f"msg-{i}" for i in range(50, 71)]
+        )
+        self.assertEqual(
+            returned_ids(result["records"][2]["raw_dialogue"]), [f"msg-{i}" for i in range(10, 31)]
+        )
         full = server.get_details_by_ids(ids, {"unrequested": ["gone"]}, full_dialogue=True)
         self.assertEqual(full["records"][1]["raw_dialogue"], dialogue(2))
         self.assertEqual(full["records"][2]["raw_dialogue"], self.raw)
@@ -286,7 +364,9 @@ class DialogueDetailIntegrationTests(unittest.TestCase):
         context = server.get_details_by_ids(["eventMemId-a"], {"eventMemId-a": ["msg-20"]})
         view = context["records"][0]["raw_dialogue"]
         self.assertEqual(returned_ids(view), [f"msg-{i}" for i in range(10, 31)])
-        windows = server.get_details_by_ids(["eventMemId-a"], {"eventMemId-a": ["msg-10", "msg-40", "msg-69"]})
+        windows = server.get_details_by_ids(
+            ["eventMemId-a"], {"eventMemId-a": ["msg-10", "msg-40", "msg-69"]}
+        )
         self.assertEqual(windows["records"][0]["raw_dialogue"]["context"]["returned_messages"], 63)
         many = server.get_details_by_ids(["eventMemId-a"], {"eventMemId-a": [f"msg-{i}" for i in range(70)]})
         self.assertEqual(len(many["records"][0]["raw_dialogue"]["context"]["anchor_message_ids"]), 70)
@@ -321,12 +401,17 @@ class DialogueDetailIntegrationTests(unittest.TestCase):
             for state in ("idle", "running", "failed"):
                 for override, expected in ((None, 5), (2, 2)):
                     with self.subTest(state=state, override=override):
-                        with patch.object(server, "load_rebuild_state", return_value={"state": state}), patch.object(server, "search_records", return_value=[]) as search_records:
+                        with (
+                            patch.object(server, "load_rebuild_state", return_value={"state": state}),
+                            patch.object(server, "search_records", return_value=[]) as search_records,
+                        ):
                             result = server.search("query", top_k=2, message_top_k=override)
                         self.assertEqual(result["message_top_k"], expected)
                         self.assertEqual(result["top_k"], 2)
                         if state == "idle":
-                            search_records.assert_called_once_with(query="query", top_k=2, message_top_k=expected)
+                            search_records.assert_called_once_with(
+                                query="query", top_k=2, message_top_k=expected
+                            )
                         else:
                             search_records.assert_not_called()
                             self.assertFalse(result["search_available"])
@@ -340,10 +425,21 @@ class DialogueDetailIntegrationTests(unittest.TestCase):
         entries = list(self.entries)
         for parent in self.entries[:2]:
             for index in range(0, 80, 11):
-                entries.append(utils.build_chat_dialogue_field_record_entry(
-                    parent["id"], {"message_id": f"msg-{index}", "message_index": index, "role": "user", "content": "text", "chunk_index": 0, "chunk_count": 1},
-                    parent["created_at"], parent["updated_at"],
-                ))
+                entries.append(
+                    utils.build_chat_dialogue_field_record_entry(
+                        parent["id"],
+                        {
+                            "message_id": f"msg-{index}",
+                            "message_index": index,
+                            "role": "user",
+                            "content": "text",
+                            "chunk_index": 0,
+                            "chunk_count": 1,
+                        },
+                        parent["created_at"],
+                        parent["updated_at"],
+                    )
+                )
         with closing(utils.get_sqlite_connection()) as connection:
             utils.upsert_store_entries(entries, connection=connection)
             connection.commit()
@@ -365,20 +461,36 @@ class DialogueDetailIntegrationTests(unittest.TestCase):
             stack.enter_context(patch.object(server, "resolve_embed_model_path", return_value=str(model)))
             stack.enter_context(patch.object(server, "get_embedder", return_value=unit_embedder))
             vectors = np.full((len(entries), 8), 1 / np.sqrt(8), dtype="float32")
-            utils.rebuild_index_from_embeddings([entry["id"] for entry in entries], vectors, str(model), utils.build_embedding_model_fingerprint(str(model)))
-            for extra, expected in (({}, 3), ({"message_top_k": None}, 3), ({"message_top_k": 1}, 1), ({"message_top_k": 5}, 5)):
+            utils.rebuild_index_from_embeddings(
+                [entry["id"] for entry in entries],
+                vectors,
+                str(model),
+                utils.build_embedding_model_fingerprint(str(model)),
+            )
+            for extra, expected in (
+                ({}, 3),
+                ({"message_top_k": None}, 3),
+                ({"message_top_k": 1}, 1),
+                ({"message_top_k": 5}, 5),
+            ):
                 result = server.search(query="query", top_k=3, **extra)
                 self.assertEqual(result["message_top_k"], expected)
                 chats = [entry for entry in result["results"] if entry["memory_kind"] == "conversation"]
                 self.assertEqual(len(chats), 3)
                 for entry in chats[:2]:
                     self.assertEqual(entry["matched_message_ids"], [f"msg-{i * 11}" for i in range(expected)])
-                    self.assertEqual(entry["matched_message_ids"], [item["message_id"] for item in entry["matched_messages"]])
+                    self.assertEqual(
+                        entry["matched_message_ids"],
+                        [item["message_id"] for item in entry["matched_messages"]],
+                    )
                     self.assertTrue(all(type(item["score"]) is float for item in entry["matched_messages"]))
                 self.assertEqual(chats[2]["matched_message_ids"], [])
             search_request = request_model(server.search)
             for invalid in (True, False, "3", 3.0, 0, -1):
-                with self.subTest(invalid=invalid), self.assertRaises(ValidationError, msg=f"accepted invalid message_top_k: {invalid!r}"):
+                with (
+                    self.subTest(invalid=invalid),
+                    self.assertRaises(ValidationError, msg=f"accepted invalid message_top_k: {invalid!r}"),
+                ):
                     search_request.model_validate({"query": "query", "message_top_k": invalid})
 
     def test_search_passes_ranked_message_anchors_without_changing_parent_rank(self) -> None:
@@ -397,13 +509,35 @@ class DialogueDetailIntegrationTests(unittest.TestCase):
             (parents[1], "msg-50", 50, 0.30, 0),
             (parents[1], "msg-61", 61, 0.10, 0),
         ):
-            direct.append(utils.build_chat_dialogue_field_record_entry(
-                parent["id"], {"message_id": message_id, "message_index": index, "role": "user", "content": "text", "chunk_index": chunk, "chunk_count": 3},
-                parent["created_at"], parent["updated_at"],
-            ))
+            direct.append(
+                utils.build_chat_dialogue_field_record_entry(
+                    parent["id"],
+                    {
+                        "message_id": message_id,
+                        "message_index": index,
+                        "role": "user",
+                        "content": "text",
+                        "chunk_index": chunk,
+                        "chunk_count": 3,
+                    },
+                    parent["created_at"],
+                    parent["updated_at"],
+                )
+            )
             scores.append(score)
         path = utils.DATA_DIR / "meta.json"
-        path.write_text(json.dumps({"row_to_id": [entry["id"] for entry in direct], "embedding_model_fingerprint": "test", "retrieval_field_signature": utils.RETRIEVAL_FIELD_SIGNATURE, "field_record_derivation_signature": utils.FIELD_RECORD_DERIVATION_SIGNATURE, "dim": 2}), encoding="utf-8")
+        path.write_text(
+            json.dumps(
+                {
+                    "row_to_id": [entry["id"] for entry in direct],
+                    "embedding_model_fingerprint": "test",
+                    "retrieval_field_signature": utils.RETRIEVAL_FIELD_SIGNATURE,
+                    "field_record_derivation_signature": utils.FIELD_RECORD_DERIVATION_SIGNATURE,
+                    "dim": 2,
+                }
+            ),
+            encoding="utf-8",
+        )
         index_path = utils.DATA_DIR / "index.faiss"
         index_path.touch()
 
@@ -412,15 +546,28 @@ class DialogueDetailIntegrationTests(unittest.TestCase):
                 return np.asarray([scores], dtype="float32"), np.asarray([list(range(len(direct)))])
 
         with ExitStack() as stack:
-            for target, name, value in ((server, "META_PATH", path), (server, "INDEX_PATH", index_path), (server, "SEARCH_MIN_SIMILARITY", None), (utils, "MESSAGE_SCORE_GAP", 0.2), (utils, "MESSAGE_TOP_K", 3), (utils, "RETURN_MESSAGE_NUM", 10)):
+            for target, name, value in (
+                (server, "META_PATH", path),
+                (server, "INDEX_PATH", index_path),
+                (server, "SEARCH_MIN_SIMILARITY", None),
+                (utils, "MESSAGE_SCORE_GAP", 0.2),
+                (utils, "MESSAGE_TOP_K", 3),
+                (utils, "RETURN_MESSAGE_NUM", 10),
+            ):
                 stack.enter_context(patch.object(target, name, value))
-            stack.enter_context(patch.object(server, "build_embedding_model_fingerprint", return_value="test"))
-            stack.enter_context(patch.object(server, "encode_texts", return_value=np.ones((1, 2), dtype="float32")))
+            stack.enter_context(
+                patch.object(server, "build_embedding_model_fingerprint", return_value="test")
+            )
+            stack.enter_context(
+                patch.object(server, "encode_texts", return_value=np.ones((1, 2), dtype="float32"))
+            )
             stack.enter_context(patch.object(server.faiss, "read_index", return_value=FakeIndex()))
             stack.enter_context(patch.object(server, "fetch_search_entries_by_ids", return_value=direct))
             stack.enter_context(patch.object(server, "fetch_search_parents_by_ids", return_value=parents))
             results = server.search_records("query", top_k=3, embedder=object(), model_path="test")
-            limited = server.search_records("query", top_k=3, message_top_k=1, embedder=object(), model_path="test")
+            limited = server.search_records(
+                "query", top_k=3, message_top_k=1, embedder=object(), model_path="test"
+            )
             top_two = server.search_records("query", top_k=2, embedder=object(), model_path="test")
         self.assertEqual([result["id"] for result in results], [entry["id"] for entry in parents])
         self.assertAlmostEqual(results[0]["score"], 0.99)
@@ -431,18 +578,37 @@ class DialogueDetailIntegrationTests(unittest.TestCase):
         self.assertEqual(results[2]["matched_messages"], [])
         self.assertEqual([item["id"] for item in top_two], [parent["id"] for parent in parents[:2]])
         self.assertEqual(limited[0]["matched_message_ids"], ["msg-10"])
-        for expected, result in zip(scores[:3], results):
+        for expected, result in zip(scores[:3], results, strict=True):
             self.assertAlmostEqual(result["score"], expected)
-        for result, changed_limit in zip(results, limited):
-            self.assertEqual({key: value for key, value in result.items() if key not in ("matched_messages", "matched_message_ids")}, {key: value for key, value in changed_limit.items() if key not in ("matched_messages", "matched_message_ids")})
+        for result, changed_limit in zip(results, limited, strict=True):
+            self.assertEqual(
+                {
+                    key: value
+                    for key, value in result.items()
+                    if key not in ("matched_messages", "matched_message_ids")
+                },
+                {
+                    key: value
+                    for key, value in changed_limit.items()
+                    if key not in ("matched_messages", "matched_message_ids")
+                },
+            )
         for result in results[:3]:
-            self.assertEqual(result["matched_message_ids"], [item["message_id"] for item in result["matched_messages"]])
+            self.assertEqual(
+                result["matched_message_ids"], [item["message_id"] for item in result["matched_messages"]]
+            )
         self.assertAlmostEqual(results[0]["matched_messages"][0]["score"], 0.8)
         self.assertAlmostEqual(results[0]["matched_messages"][1]["score"], 0.7)
         self.assertAlmostEqual(results[0]["matched_messages"][2]["score"], 0.6)
         self.assertTrue(all("raw_dialogue" not in result for result in results))
-        detail = server.get_details_by_ids([item["id"] for item in results[:2]], {item["id"]: item["matched_message_ids"] for item in results[:2]})
-        self.assertEqual(detail["records"][0]["raw_dialogue"]["context"]["anchor_message_ids"], results[0]["matched_message_ids"])
+        detail = server.get_details_by_ids(
+            [item["id"] for item in results[:2]],
+            {item["id"]: item["matched_message_ids"] for item in results[:2]},
+        )
+        self.assertEqual(
+            detail["records"][0]["raw_dialogue"]["context"]["anchor_message_ids"],
+            results[0]["matched_message_ids"],
+        )
 
 
 if __name__ == "__main__":

@@ -10,11 +10,13 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
-
 Record = dict[str, Any]
 ReadRecords = Callable[[list[str]], list[Record]]
 NormalizeIds = Callable[[list[str]], list[str]]
 BuildContext = Callable[[Any, list[str] | None], dict[str, Any]]
+
+
+ReadViews = Callable[[list[str], dict[str, list[str]], bool], list[Record]]
 
 
 def read_details(
@@ -25,30 +27,32 @@ def read_details(
     read_records: ReadRecords,
     normalize_ids: NormalizeIds,
     build_context: BuildContext,
-    read_views=None,
+    read_views: ReadViews | None = None,
 ) -> dict[str, Any]:
     """Load each requested record once and select its output-only chat view."""
     normalized_ids = normalize_ids(record_ids)
     anchors_by_id = matched_message_ids if matched_message_ids is not None else {}
-    if not full_dialogue:
-        if not isinstance(anchors_by_id, dict) or any(
+    if not full_dialogue and (
+        not isinstance(anchors_by_id, dict)
+        or any(
             record_id not in normalized_ids
             or not isinstance(message_ids, list)
             or any(not isinstance(message_id, str) or not message_id.strip() for message_id in message_ids)
             for record_id, message_ids in anchors_by_id.items()
-        ):
-            raise ValueError("matched_message_ids must map requested record IDs to non-empty message ID strings.")
+        )
+    ):
+        raise ValueError("matched_message_ids must map requested record IDs to non-empty message ID strings.")
 
     if read_views is not None:
         loaded = read_views(normalized_ids, anchors_by_id, full_dialogue)
         by_id = {e["id"]: e for e in loaded}
-        return {"ids":normalized_ids,"records":[by_id[i] for i in normalized_ids if i in by_id],
-                "missing_ids":[i for i in normalized_ids if i not in by_id]}
+        return {
+            "ids": normalized_ids,
+            "records": [by_id[i] for i in normalized_ids if i in by_id],
+            "missing_ids": [i for i in normalized_ids if i not in by_id],
+        }
 
-    entries_by_id = {
-        str(entry.get("id") or "").strip(): entry
-        for entry in read_records(normalized_ids)
-    }
+    entries_by_id = {str(entry.get("id") or "").strip(): entry for entry in read_records(normalized_ids)}
     records: list[Record] = []
     missing_ids: list[str] = []
     for record_id in normalized_ids:
@@ -90,8 +94,7 @@ def read_search_records(
     missing_parent_ids = {
         str(entry.get("source_memory_id") or "").strip()
         for entry in direct
-        if entry.get("memory_kind") == "field_record"
-        and str(entry.get("source_memory_id") or "").strip()
+        if entry.get("memory_kind") == "field_record" and str(entry.get("source_memory_id") or "").strip()
     } - public_by_id.keys()
     if missing_parent_ids:
         for parent in read_parents(sorted(missing_parent_ids)):

@@ -1,71 +1,58 @@
 """Memory application operations shared by HTTP clients and maintenance."""
+
 from __future__ import annotations
 
 import json
 import math
-import sys
-from pathlib import Path
 from typing import Annotated, Any, Literal
 
 import faiss
 from pydantic import BaseModel, ConfigDict, Field
 
-CURRENT_DIR = Path(__file__).resolve().parent
-if str(CURRENT_DIR) not in sys.path:
-    sys.path.insert(0, str(CURRENT_DIR))
-
 from memory_access import read_details, read_search_records
-
-# 导入 server_utils 中的底层函数
 from server_utils import (
-    INDEX_PATH,
     FIELD_RECORD_DERIVATION_SIGNATURE,
+    INDEX_PATH,
     MATCHED_FIELDS_LIMIT,
     MAX_TOP_K,
     META_PATH,
+    RETRIEVAL_FIELD_SIGNATURE,
+    RETURN_MESSAGE_NUM,
+    SEARCH_MIN_SIMILARITY,
     SEARCH_RESULT_FIELDS,
-    SERVER_NAME,
-    MemoryKind,
+    STORAGE_BACKEND,
     SourcePathListInput,
     TagListInput,
-    build_embedding_model_fingerprint,
     build_dialogue_context,
+    build_embedding_model_fingerprint,
     build_payload,
     build_update_candidate_record,
-    count_public_store_entries,
     encode_texts,
     ensure_sqlite_store_ready,
     ensure_write_operations_allowed,
     fetch_detail_records_by_ids,
-    get_memory_store,
-    RETURN_MESSAGE_NUM,
-    STORAGE_BACKEND,
     fetch_public_memory_entries_by_ids,
-    fetch_public_timeline_summary_entries,
     fetch_search_entries_by_ids,
     fetch_search_parents_by_ids,
     fetch_store_entries_by_ids,
     fetch_store_entry_by_id,
+    generate_memory_id,
     get_embedder,
+    get_memory_store,
     is_field_record_entry,
     load_rebuild_state,
     normalize_record_ids,
     now_iso,
-    generate_memory_id,
     resolve_embed_device,
     resolve_embed_model_path,
     resolve_field_record_value,
     resolve_message_top_k,
     select_matched_messages,
-    RETRIEVAL_FIELD_SIGNATURE,
-    SEARCH_MIN_SIMILARITY,
     serialized_write,
     update_store_and_rebuild,
     validate_update_changes,
     validate_update_changes_for_entry,
 )
-
-
 
 
 # 业务读取入口；数据库字段与完整/局部对话的装配由读取服务负责。
@@ -81,7 +68,13 @@ def get_detail_records_by_ids(
         read_records=fetch_detail_records_by_ids,
         normalize_ids=normalize_record_ids,
         build_context=build_dialogue_context,
-        read_views=(lambda ids,anchors,full: get_memory_store().fetch_detail_views(ids,anchors,full,RETURN_MESSAGE_NUM)) if STORAGE_BACKEND=="mongodb" else None,
+        read_views=(
+            lambda ids, anchors, full: get_memory_store().fetch_detail_views(
+                ids, anchors, full, RETURN_MESSAGE_NUM
+            )
+        )
+        if STORAGE_BACKEND == "mongodb"
+        else None,
     )
 
 
@@ -95,10 +88,7 @@ def delete_records_by_ids(
     ensure_write_operations_allowed()
     normalized_ids = normalize_record_ids(record_ids)
     fetched_entries = fetch_store_entries_by_ids(normalized_ids)
-    store_entry_map = {
-        str(entry.get("id") or "").strip(): entry
-        for entry in fetched_entries
-    }
+    store_entry_map = {str(entry.get("id") or "").strip(): entry for entry in fetched_entries}
     deleted_ids: list[str] = []
     missing_ids: list[str] = []
 
@@ -108,7 +98,9 @@ def delete_records_by_ids(
             missing_ids.append(normalized_record_id)
             continue
         if is_field_record_entry(source_entry):
-            raise ValueError(f"field_record is an internal index asset and cannot be deleted directly: {normalized_record_id}")
+            raise ValueError(
+                f"field_record is an internal index asset and cannot be deleted directly: {normalized_record_id}"
+            )
         deleted_ids.append(normalized_record_id)
 
     if not deleted_ids:
@@ -194,9 +186,7 @@ def search_records(
     if not dim:
         raise RuntimeError("Vector meta dim is missing or invalid.")
     if int(query_vector.shape[1]) != dim:
-        raise RuntimeError(
-            f"Query embedding dim {query_vector.shape[1]} does not match index dim {dim}."
-        )
+        raise RuntimeError(f"Query embedding dim {query_vector.shape[1]} does not match index dim {dim}.")
 
     resolved_top_k = max(1, min(5 if top_k is None else int(top_k), MAX_TOP_K))
     search_count = len(row_ids)
@@ -226,7 +216,7 @@ def search_records(
     aggregated_results: dict[str, dict[str, Any]] = {}
     matched_field_scores: dict[str, dict[str, float]] = {}
     matched_message_scores: dict[str, dict[str, tuple[float, int]]] = {}
-    for row_index, score in zip(indices[0].tolist(), scores[0].tolist()):
+    for row_index, score in zip(indices[0].tolist(), scores[0].tolist(), strict=True):
         if row_index < 0 or row_index >= len(row_ids):
             continue
         entry_id = str(row_ids[row_index] or "").strip()
@@ -249,10 +239,7 @@ def search_records(
         # 轻量候选结果在搜索链路内部直接裁剪字段，避免再跳转到只服务本函数的包装层。
         result = aggregated_results.get(result_id)
         if result is None:
-            result = {
-                field_name: source_entry.get(field_name)
-                for field_name in SEARCH_RESULT_FIELDS
-            }
+            result = {field_name: source_entry.get(field_name) for field_name in SEARCH_RESULT_FIELDS}
             result["score"] = float(score)
             aggregated_results[result_id] = result
         elif float(score) > float(result["score"]):
@@ -269,8 +256,10 @@ def search_records(
                 message_id = segment.get("message_id")
                 message_index = segment.get("message_index")
                 if (
-                    isinstance(message_id, str) and message_id
-                    and type(message_index) is int and message_index >= 0
+                    isinstance(message_id, str)
+                    and message_id
+                    and type(message_index) is int
+                    and message_index >= 0
                     and math.isfinite(float(score))
                 ):
                     message_scores = matched_message_scores.setdefault(result_id, {})
@@ -281,8 +270,7 @@ def search_records(
     eligible_results = [
         result
         for result in aggregated_results.values()
-        if SEARCH_MIN_SIMILARITY is None
-        or float(result.get("score") or 0.0) >= SEARCH_MIN_SIMILARITY
+        if SEARCH_MIN_SIMILARITY is None or float(result.get("score") or 0.0) >= SEARCH_MIN_SIMILARITY
     ]
     sorted_results = sorted(
         eligible_results,
@@ -404,7 +392,9 @@ def update_record(
     if source_entry is None:
         raise ValueError(f"record not found: {normalized_record_id}")
     if is_field_record_entry(source_entry):
-        raise ValueError(f"field_record is an internal index asset and cannot be updated directly: {normalized_record_id}")
+        raise ValueError(
+            f"field_record is an internal index asset and cannot be updated directly: {normalized_record_id}"
+        )
     normalized_changes = validate_update_changes_for_entry(source_entry, normalized_changes)
 
     # 第三块：基于“旧记录 + 补丁”合成候选新记录。
@@ -464,22 +454,30 @@ class ChatDialogueMessageInput(BaseModel):
     role: Literal["user", "assistant"] = Field(description="必填。消息角色，只允许 user 或 assistant。")
     content: str = Field(min_length=1, description="必填。该轮用户问题或 AI 回答的原始正文。")
     timestamp: str | None = Field(default=None, description="可选。消息时间字符串。")
-    metadata: dict[str, Any] | None = Field(default=None, description="可选。只保存、不参与向量化的消息元信息。")
+    metadata: dict[str, Any] | None = Field(
+        default=None, description="可选。只保存、不参与向量化的消息元信息。"
+    )
 
 
 class ChatRawDialogueInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     schema_version: Literal[1] = Field(default=1, description="结构化对话协议版本，当前固定为 1。")
-    messages: list[ChatDialogueMessageInput] = Field(min_length=1, description="按原始顺序排列的 user/assistant 消息。")
-    metadata: dict[str, Any] | None = Field(default=None, description="可选。只保存、不参与向量化的会话级元信息。")
+    messages: list[ChatDialogueMessageInput] = Field(
+        min_length=1, description="按原始顺序排列的 user/assistant 消息。"
+    )
+    metadata: dict[str, Any] | None = Field(
+        default=None, description="可选。只保存、不参与向量化的会话级元信息。"
+    )
 
 
 # 对外暴露 save_conversation 工具，固定把当前写入保存成新的 conversation 会话记忆。
 def save_conversation(
     title: Annotated[
         str,
-        Field(description="必填。会话标题，用一句话概括这次会话主题。只写已验证事实、用户明确实践过的操作，或有直接证据支撑的结论；不要补写未经验证的推测、归因或建议。"),
+        Field(
+            description="必填。会话标题，用一句话概括这次会话主题。只写已验证事实、用户明确实践过的操作，或有直接证据支撑的结论；不要补写未经验证的推测、归因或建议。"
+        ),
     ],
     short_summary: Annotated[
         str,
@@ -517,9 +515,7 @@ def save_conversation(
         TagListInput,
         Field(
             default=None,
-            description=(
-                "最终存储必有。推荐由 AI 传入标签数组；如果缺失，服务端会做基础兜底补全。"
-            ),
+            description=("最终存储必有。推荐由 AI 传入标签数组；如果缺失，服务端会做基础兜底补全。"),
             json_schema_extra={"examples": [["conversation", "long-term-memory-system", "会话记录"]]},
         ),
     ] = None,
@@ -536,8 +532,7 @@ def save_conversation(
         Field(
             default=None,
             description=(
-                "可选。参考文档路径。仅当用户指定了现成文档让 AI 归档时填写，"
-                "不与 source_paths 混用。"
+                "可选。参考文档路径。仅当用户指定了现成文档让 AI 归档时填写，不与 source_paths 混用。"
             ),
         ),
     ] = None,
@@ -583,7 +578,9 @@ def update(
 def search(
     query: Annotated[
         str,
-        Field(description="必填。用于向量检索的查询文本，优先使用保留关键实体、关系和时间条件的简洁问题；也支持关键词、故障现象或主题。"),
+        Field(
+            description="必填。用于向量检索的查询文本，优先使用保留关键实体、关系和时间条件的简洁问题；也支持关键词、故障现象或主题。"
+        ),
     ],
     top_k: Annotated[
         int,
@@ -595,7 +592,9 @@ def search(
     message_top_k: Annotated[
         int | None,
         Field(
-            default=None, strict=True, gt=0,
+            default=None,
+            strict=True,
+            gt=0,
             description="可选。每条聊天记忆最多返回的代表消息数，必须为正整数；省略或 null 使用 search.message_top_k 配置，配置缺失默认3。先按记录内分差筛选，再排除距离已选消息不超过 results.returnMessageNum 的候选，不足时不凑数。",
         ),
     ] = None,
@@ -644,17 +643,21 @@ def get_details_by_ids(
     ids: Annotated[
         list[str],
         Field(
-            description="必填。要读取的主记忆 id 数组，不接受消息 msg-* 或内部 fmem-* 作为详情定位。即使只查一条也传 ids=[\"convMemId-xxxx\"]；只传 ids 默认读取聊天末尾预览。",
+            description='必填。要读取的主记忆 id 数组，不接受消息 msg-* 或内部 fmem-* 作为详情定位。即使只查一条也传 ids=["convMemId-xxxx"]；只传 ids 默认读取聊天末尾预览。',
             json_schema_extra={"examples": [["convMemId-123456789abc", "eventMemId-abcdef123456"]]},
         ),
     ],
     matched_message_ids: Annotated[
         dict[str, list[str]] | None,
-        Field(description="可选。按主记忆 id 分组的消息 ID，键必须属于 ids；可根据 search 的评分选取部分消息，例如 {\"convMemId-xxx\": [\"msg-1\", \"msg-2\"]}。消息 ID 不保证全库唯一；省略或空列表返回末尾预览，不自动沿用上次 search。"),
+        Field(
+            description='可选。按主记忆 id 分组的消息 ID，键必须属于 ids；可根据 search 的评分选取部分消息，例如 {"convMemId-xxx": ["msg-1", "msg-2"]}。消息 ID 不保证全库唯一；省略或空列表返回末尾预览，不自动沿用上次 search。'
+        ),
     ] = None,
     full_dialogue: Annotated[
         bool,
-        Field(description="默认 false。true 返回完整原始对话，忽略消息锚点和返回条数限制；合并写入前必须使用。"),
+        Field(
+            description="默认 false。true 返回完整原始对话，忽略消息锚点和返回条数限制；合并写入前必须使用。"
+        ),
     ] = False,
 ) -> dict[str, Any]:
     return get_detail_records_by_ids(
@@ -667,7 +670,7 @@ def delete_by_ids(
     ids: Annotated[
         list[str],
         Field(
-            description="必填。要删除的记录 id 数组。即使只删一条，也需要传 ids=[\"convMemId-xxxx\"]。",
+            description='必填。要删除的记录 id 数组。即使只删一条，也需要传 ids=["convMemId-xxxx"]。',
             json_schema_extra={"examples": [["convMemId-123456789abc", "eventMemId-abcdef123456"]]},
         ),
     ],

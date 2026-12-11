@@ -1,21 +1,22 @@
 """Exercise configuration endpoints on a temporary YAML, private MongoDB and real index files."""
-from copy import deepcopy
-from concurrent.futures import ThreadPoolExecutor
-from pathlib import Path
+
 import shutil
 import unittest
+from concurrent.futures import ThreadPoolExecutor
+from copy import deepcopy
+from pathlib import Path
 from unittest.mock import patch
 
+import test_http_api
 import yaml
 from fastapi.testclient import TestClient
 
+import memory_service as service
+import server_utils as utils
 from api_http import create_app
 from app_runtime import load_config
 from config_service import complete_startup_change
 from config_settings import ARTIFACTS, HOT
-import memory_service as service
-import server_utils as utils
-import test_http_api
 
 
 class ConfigAPITests(unittest.TestCase):
@@ -32,7 +33,9 @@ class ConfigAPITests(unittest.TestCase):
         disk["storage"]["sqlite_path"] = str(fixture.db_path)
         disk["storage"]["mongodb"]["database"] = self.http.fixture.name
         disk["embedding"]["model_path"] = str(self.http.model)
-        self.path.write_text("# 私有测试配置\n" + yaml.safe_dump(disk, allow_unicode=True, sort_keys=False), encoding="utf8")
+        self.path.write_text(
+            "# 私有测试配置\n" + yaml.safe_dump(disk, allow_unicode=True, sort_keys=False), encoding="utf8"
+        )
         self.config = load_config(self.path)
         stack = self.http.fixture.stack
         stack.enter_context(patch.object(utils, "PROJECT_CONFIG", deepcopy(utils.PROJECT_CONFIG)))
@@ -41,7 +44,9 @@ class ConfigAPITests(unittest.TestCase):
                 if hasattr(module, attr):
                     stack.enter_context(patch.object(module, attr, getattr(module, attr)))
         for module in (utils, service):
-            stack.enter_context(patch.object(module, "resolve_embed_model_path", return_value=str(self.http.model)))
+            stack.enter_context(
+                patch.object(module, "resolve_embed_model_path", return_value=str(self.http.model))
+            )
         self.app = create_app(service, utils, self.config, self.http.lock, self.http.coordinator)
         self.client = TestClient(self.app, base_url="http://127.0.0.1")
         self.addCleanup(self.client.close)
@@ -52,9 +57,14 @@ class ConfigAPITests(unittest.TestCase):
         return response.json()
 
     def save(self, changes, **options):
-        return self.client.patch("/api/v1/config", json={
-            "expected_revision": self.settings()["revision"], "changes": changes, **options,
-        })
+        return self.client.patch(
+            "/api/v1/config",
+            json={
+                "expected_revision": self.settings()["revision"],
+                "changes": changes,
+                **options,
+            },
+        )
 
     def finished(self):
         self.app.state.config_editor.worker.join(timeout=25)
@@ -65,11 +75,19 @@ class ConfigAPITests(unittest.TestCase):
         original = self.settings()
         self.assertEqual(original["fields"]["storage.backend"]["value"], "mongodb")
         self.assertEqual(len(original["fields"]), 42)
-        response = self.save({"search.max_top_k": 1, "results.returnMessageNum": 2,
-                              "summary.short_summary_max_length": 4, "application.port": 18770})
+        response = self.save(
+            {
+                "search.max_top_k": 1,
+                "results.returnMessageNum": 2,
+                "summary.short_summary_max_length": 4,
+                "application.port": 18770,
+            }
+        )
         self.assertEqual(response.status_code, 200, response.text)
         view = response.json()
-        self.assertEqual(view["fields"]["application.port"]["effective_value"], self.config["application"]["port"])
+        self.assertEqual(
+            view["fields"]["application.port"]["effective_value"], self.config["application"]["port"]
+        )
         self.assertEqual(view["fields"]["application.port"]["state"], "pending_restart")
         self.assertEqual(utils.RETURN_MESSAGE_NUM, 2)
         self.assertEqual(service.RETURN_MESSAGE_NUM, 2)
@@ -81,15 +99,23 @@ class ConfigAPITests(unittest.TestCase):
         self.assertEqual(self.client.get("/health").json()["config_fingerprint"], view["revision"])
         self.assertEqual(load_config(self.path)["search"]["max_top_k"], 1)
         self.assertIn("# 私有测试配置", self.path.read_text(encoding="utf8"))
-        self.assertEqual(self.save({"search.message_top_k": 0, "summary.tag_fallback_limit": 1}).status_code, 422)
+        self.assertEqual(
+            self.save({"search.message_top_k": 0, "summary.tag_fallback_limit": 1}).status_code, 422
+        )
         self.assertEqual(self.save({"unknown.option": "value"}).status_code, 422)
         self.assertEqual(self.save({"search.max_top_k": True}).status_code, 422)
-        self.assertEqual(self.save({"paths.data_dir": "anything"}, move_existing_data="false").status_code, 422)
-        stale = self.client.patch("/api/v1/config", json={"expected_revision": original["revision"],
-                                                        "changes": {"search.max_top_k": 99}})
+        self.assertEqual(
+            self.save({"paths.data_dir": "anything"}, move_existing_data="false").status_code, 422
+        )
+        stale = self.client.patch(
+            "/api/v1/config",
+            json={"expected_revision": original["revision"], "changes": {"search.max_top_k": 99}},
+        )
         self.assertEqual(stale.status_code, 409)
         self.assertEqual(self.settings()["revision"], view["revision"])
-        self.assertEqual(self.client.get("/api/v1/config", headers={"Origin": "https://example.org"}).status_code, 403)
+        self.assertEqual(
+            self.client.get("/api/v1/config", headers={"Origin": "https://example.org"}).status_code, 403
+        )
 
     def test_switch_empty_directory_without_copy_and_reuse_verified_directory(self):
         fact = self.http.conversation("MongoDB 中的事实")
@@ -114,7 +140,9 @@ class ConfigAPITests(unittest.TestCase):
         for path in self.http.coordinator.paths.values():
             shutil.copyfile(path, copy_dir / path.name)
         with patch.object(utils, "rebuild_committed_index", side_effect=AssertionError("unexpected rebuild")):
-            self.assertEqual(self.save({"paths.data_dir": str(copy_dir)}, move_existing_data=False).status_code, 202)
+            self.assertEqual(
+                self.save({"paths.data_dir": str(copy_dir)}, move_existing_data=False).status_code, 202
+            )
             self.assertEqual(self.finished()["state"], "succeeded")
         self.http.coordinator.check(force=True)
         second = self.http.conversation("切换后还能写入")
@@ -125,9 +153,12 @@ class ConfigAPITests(unittest.TestCase):
 
     def test_simultaneous_saves_and_redacted_connection_credentials(self):
         token = self.settings()["revision"]
+
         def save_limit(value):
-            return self.client.patch("/api/v1/config", json={"expected_revision": token,
-                                     "changes": {"search.max_top_k": value}}).status_code
+            return self.client.patch(
+                "/api/v1/config", json={"expected_revision": token, "changes": {"search.max_top_k": value}}
+            ).status_code
+
         with ThreadPoolExecutor(max_workers=2) as pool:
             self.assertEqual(sorted(pool.map(save_limit, [6, 7])), [200, 409])
         response = self.save({"storage.mongodb.uri": "mongodb://reader:sample-password@127.0.0.1:27017/"})
@@ -158,9 +189,14 @@ class ConfigAPITests(unittest.TestCase):
         old_paths = dict(self.http.coordinator.paths)
         destination = self.root / "copy"
         with patch.object(utils, "rebuild_committed_index", side_effect=AssertionError("unexpected rebuild")):
-            request = {"expected_revision": self.settings()["revision"], "changes": {"paths.data_dir": str(destination)},
-                       "move_existing_data": True}
-            response = self.client.patch("/api/v1/config", json=request, headers={"Idempotency-Key": "move-1"})
+            request = {
+                "expected_revision": self.settings()["revision"],
+                "changes": {"paths.data_dir": str(destination)},
+                "move_existing_data": True,
+            }
+            response = self.client.patch(
+                "/api/v1/config", json=request, headers={"Idempotency-Key": "move-1"}
+            )
             self.assertEqual(response.status_code, 202, response.text)
             self.assertEqual(self.finished()["state"], "succeeded")
             replay = self.client.patch("/api/v1/config", json=request, headers={"Idempotency-Key": "move-1"})

@@ -1,5 +1,5 @@
-import inspect
 import hashlib
+import inspect
 import json
 import os
 import sqlite3
@@ -56,10 +56,10 @@ def build_dialogue(user_text: str, assistant_text: str) -> dict[str, object]:
 
 class ChatEventTests(unittest.TestCase):
     def setUp(self) -> None:
-        self._sqlite_backend_patch=patch.object(utils, "STORAGE_BACKEND", "sqlite")
+        self._sqlite_backend_patch = patch.object(utils, "STORAGE_BACKEND", "sqlite")
         self._sqlite_backend_patch.start()
         self.addCleanup(self._sqlite_backend_patch.stop)
-        self._sqlite_service_patch=patch.object(server, "STORAGE_BACKEND", "sqlite")
+        self._sqlite_service_patch = patch.object(server, "STORAGE_BACKEND", "sqlite")
         self._sqlite_service_patch.start()
         self.addCleanup(self._sqlite_service_patch.stop)
         self.temp_dir = tempfile.TemporaryDirectory()
@@ -116,11 +116,12 @@ class ChatEventTests(unittest.TestCase):
             utils.initialize_sqlite_schema(connection)
             tables = {
                 row["name"]
-                for row in connection.execute("SELECT name FROM sqlite_master WHERE type = 'table'").fetchall()
+                for row in connection.execute(
+                    "SELECT name FROM sqlite_master WHERE type = 'table'"
+                ).fetchall()
             }
             columns = {
-                row["name"]
-                for row in connection.execute("PRAGMA table_info(conversations)").fetchall()
+                row["name"] for row in connection.execute("PRAGMA table_info(conversations)").fetchall()
             }
             self.assertEqual(connection.execute("PRAGMA user_version").fetchone()[0], 4)
             self.assertTrue({"memory_registry", "conversations", "field_records"}.issubset(tables))
@@ -151,11 +152,7 @@ class ChatEventTests(unittest.TestCase):
             dialogue_tokenizer=CharacterTokenizer(model_max_length=512),
             model_path=str(self.db_path.parent),
         )
-        raw_records = [
-            entry
-            for entry in field_records
-            if entry["source_field_name"] == "raw_dialogue"
-        ]
+        raw_records = [entry for entry in field_records if entry["source_field_name"] == "raw_dialogue"]
         self.assertEqual(len(raw_records), 2)
         self.assertEqual(
             [entry["source_field_value_text"] for entry in raw_records],
@@ -262,7 +259,9 @@ class ChatEventTests(unittest.TestCase):
             utils.upsert_store_entries(entries, connection=connection)
             connection.commit()
 
-        with patch.object(utils, "fetch_public_memory_entries_by_ids", side_effect=AssertionError("detail used public view")):
+        with patch.object(
+            utils, "fetch_public_memory_entries_by_ids", side_effect=AssertionError("detail used public view")
+        ):
             details = server.get_detail_records_by_ids(
                 [
                     "convMemId-new",
@@ -290,7 +289,18 @@ class ChatEventTests(unittest.TestCase):
         self.assertEqual(full_details["missing_ids"], ["missing-id"])
         self.assertEqual(
             set(by_id["convMemId-new"]),
-            {"id", "memory_kind", "created_at", "updated_at", "title", "short_summary", "raw_dialogue", "reference_doc_path", "tags", "source_paths"},
+            {
+                "id",
+                "memory_kind",
+                "created_at",
+                "updated_at",
+                "title",
+                "short_summary",
+                "raw_dialogue",
+                "reference_doc_path",
+                "tags",
+                "source_paths",
+            },
         )
         self.assertEqual(by_id["eventMemId-legacy"]["memory_kind"], "conversation")
         self.assertEqual(by_id["eventMemId-legacy"]["raw_dialogue"], "legacy plain text")
@@ -300,7 +310,14 @@ class ChatEventTests(unittest.TestCase):
     def test_detail_id_routing_supports_legacy_prefixes_and_rejects_field_records(self) -> None:
         self.assertEqual(utils.resolve_memory_kind_from_record_id("convMemId-1"), "conversation")
         self.assertEqual(utils.resolve_memory_kind_from_record_id("eventMemId-1"), "conversation")
-        for legacy_id in ("factMemId-1", "projMemId-1", "projRegId-1", "projRegisterMemId-1", "proj-legacy", "pmem-legacy"):
+        for legacy_id in (
+            "factMemId-1",
+            "projMemId-1",
+            "projRegId-1",
+            "projRegisterMemId-1",
+            "proj-legacy",
+            "pmem-legacy",
+        ):
             self.assertIsNone(utils.resolve_memory_kind_from_record_id(legacy_id))
         with self.assertRaisesRegex(ValueError, "field_record is an internal index asset"):
             server.get_detail_records_by_ids(["fmem-internal"])
@@ -391,21 +408,26 @@ class ChatEventTests(unittest.TestCase):
         )
         index_path.touch()
 
-        with patch.object(server, "META_PATH", meta_path), patch.object(server, "INDEX_PATH", index_path), patch.object(
-            server, "ensure_sqlite_store_ready"
-        ), patch.object(
-            server, "build_embedding_model_fingerprint", return_value="fingerprint"
-        ), patch.object(server, "encode_texts", return_value=np.ones((1, 2), dtype="float32")), patch.object(
-            server.faiss, "read_index", return_value=FakeIndex()
-        ), patch.object(server, "fetch_search_entries_by_ids", return_value=direct_entries), patch.object(
-            server, "fetch_search_parents_by_ids", return_value=[parent_a, parent_b]
+        with (
+            patch.object(server, "META_PATH", meta_path),
+            patch.object(server, "INDEX_PATH", index_path),
+            patch.object(server, "ensure_sqlite_store_ready"),
+            patch.object(server, "build_embedding_model_fingerprint", return_value="fingerprint"),
+            patch.object(server, "encode_texts", return_value=np.ones((1, 2), dtype="float32")),
+            patch.object(server.faiss, "read_index", return_value=FakeIndex()),
+            patch.object(server, "fetch_search_entries_by_ids", return_value=direct_entries),
+            patch.object(server, "fetch_search_parents_by_ids", return_value=[parent_a, parent_b]),
         ):
             with patch.object(server, "SEARCH_MIN_SIMILARITY", 0.90):
                 results = server.search_records("query", top_k=5, embedder=object(), model_path="model")
             with patch.object(server, "SEARCH_MIN_SIMILARITY", 0.75):
-                boundary_results = server.search_records("query", top_k=5, embedder=object(), model_path="model")
+                boundary_results = server.search_records(
+                    "query", top_k=5, embedder=object(), model_path="model"
+                )
             with patch.object(server, "SEARCH_MIN_SIMILARITY", None):
-                disabled_results = server.search_records("query", top_k=5, embedder=object(), model_path="model")
+                disabled_results = server.search_records(
+                    "query", top_k=5, embedder=object(), model_path="model"
+                )
 
         self.assertEqual([result["id"] for result in results], [parent_a["id"]])
         self.assertAlmostEqual(results[0]["score"], 0.95)
@@ -427,10 +449,13 @@ class ChatEventTests(unittest.TestCase):
             encoding="utf-8",
         )
         tokenizer = CharacterTokenizer(model_max_length=20)
-        with patch.object(utils, "CONVERSATION_CHUNK_MAX_TOKENS", 16), patch.object(
-            utils,
-            "CONVERSATION_CHUNK_OVERLAP_TOKENS",
-            0,
+        with (
+            patch.object(utils, "CONVERSATION_CHUNK_MAX_TOKENS", 16),
+            patch.object(
+                utils,
+                "CONVERSATION_CHUNK_OVERLAP_TOKENS",
+                0,
+            ),
         ):
             chunks = utils.split_dialogue_message_content(
                 "user",
@@ -446,17 +471,18 @@ class ChatEventTests(unittest.TestCase):
             "memory_kind": "conversation",
             "raw_dialogue": {
                 "schema_version": 1,
-                "messages": [
-                    {"message_id": "msg-long", "role": "user", "content": "abcdefghij"}
-                ],
+                "messages": [{"message_id": "msg-long", "role": "user", "content": "abcdefghij"}],
             },
             "created_at": "2026-01-01T00:00:00",
             "updated_at": "2026-01-01T00:00:00",
         }
-        with patch.object(utils, "CONVERSATION_CHUNK_MAX_TOKENS", 16), patch.object(
-            utils,
-            "CONVERSATION_CHUNK_OVERLAP_TOKENS",
-            0,
+        with (
+            patch.object(utils, "CONVERSATION_CHUNK_MAX_TOKENS", 16),
+            patch.object(
+                utils,
+                "CONVERSATION_CHUNK_OVERLAP_TOKENS",
+                0,
+            ),
         ):
             field_records = utils.build_chat_dialogue_field_record_entries(
                 source_entry,
@@ -467,7 +493,6 @@ class ChatEventTests(unittest.TestCase):
         self.assertEqual(len({entry["id"] for entry in field_records}), 3)
 
     def test_chat_event_crud_smoke_indexes_messages_and_keeps_search_lightweight(self) -> None:
-        root = self.db_path.parent
         model_dir = self._create_fake_model()
         embedder = RecordingEmbedder()
 
@@ -492,7 +517,10 @@ class ChatEventTests(unittest.TestCase):
             connection.commit()
         utils.rebuild_vector_index(entries=seed_entries, embedder=embedder, model_path=str(model_dir))
 
-        with patch.object(server, "INDEX_PATH", utils.INDEX_PATH), patch.object(server, "META_PATH", utils.META_PATH):
+        with (
+            patch.object(server, "INDEX_PATH", utils.INDEX_PATH),
+            patch.object(server, "META_PATH", utils.META_PATH),
+        ):
             saved = server.save_record(
                 memory_kind="conversation",
                 title="chat title",
@@ -552,7 +580,9 @@ class ChatEventTests(unittest.TestCase):
             embedder.texts.clear()
             updated = server.update_record(
                 record_id=record_id,
-                changes={"raw_dialogue": build_dialogue("updated-secret question", "updated-secret response")},
+                changes={
+                    "raw_dialogue": build_dialogue("updated-secret question", "updated-secret response")
+                },
                 embedder=embedder,
                 model_path=str(model_dir),
             )
@@ -632,7 +662,8 @@ class ChatEventTests(unittest.TestCase):
         missing_id = next(
             str(entry["id"])
             for entry in utils.fetch_store_entries_by_ids(meta["row_to_id"])
-            if entry.get("source_memory_id") == "event-other" and entry.get("source_field_name") == "raw_dialogue"
+            if entry.get("source_memory_id") == "event-other"
+            and entry.get("source_field_name") == "raw_dialogue"
         )
         missing_index = meta["row_to_id"].index(missing_id)
         kept_ids = [entry_id for entry_id in meta["row_to_id"] if entry_id != missing_id]
@@ -677,16 +708,19 @@ class ChatEventTests(unittest.TestCase):
             tags=[],
             validate_reference_doc_path=False,
         )
-        entry = {"id": "conv-stale-meta", "created_at": "2026-01-01T00:00:00", "updated_at": "2026-01-01T00:00:00", **payload}
+        entry = {
+            "id": "conv-stale-meta",
+            "created_at": "2026-01-01T00:00:00",
+            "updated_at": "2026-01-01T00:00:00",
+            **payload,
+        }
         self._store_and_index([entry, *utils.build_field_record_entries(entry)], embedder, model_dir)
         with self.artifact_paths["META_PATH"].open("r", encoding="utf-8") as handle:
             meta = json.load(handle)
         with self.artifact_paths["EMBEDDINGS_PATH"].open("rb") as handle:
             embeddings = np.load(handle, allow_pickle=False)
         stale_ids = [*meta["row_to_id"], "fmem-stale-cache-row"]
-        stale_embeddings = np.vstack(
-            [embeddings, np.ones((1, embeddings.shape[1]), dtype="float32")]
-        )
+        stale_embeddings = np.vstack([embeddings, np.ones((1, embeddings.shape[1]), dtype="float32")])
         utils.rebuild_index_from_embeddings(
             stale_ids,
             stale_embeddings,
@@ -694,7 +728,9 @@ class ChatEventTests(unittest.TestCase):
             utils.build_embedding_model_fingerprint(str(model_dir)),
         )
 
-        def fake_launch(model_path: str, target_entry_count: int, reason: str, missing_entry_count: int = 0) -> dict[str, object]:
+        def fake_launch(
+            model_path: str, target_entry_count: int, reason: str, missing_entry_count: int = 0
+        ) -> dict[str, object]:
             del model_path, target_entry_count
             return utils.build_background_rebuild_notice(reason, missing_entry_count)
 
@@ -719,14 +755,21 @@ class ChatEventTests(unittest.TestCase):
             tags=[],
             validate_reference_doc_path=False,
         )
-        entry = {"id": "conv-fallback", "created_at": "2026-01-01T00:00:00", "updated_at": "2026-01-01T00:00:00", **payload}
+        entry = {
+            "id": "conv-fallback",
+            "created_at": "2026-01-01T00:00:00",
+            "updated_at": "2026-01-01T00:00:00",
+            **payload,
+        }
         self._store_and_index([entry, *utils.build_field_record_entries(entry)], embedder, model_dir)
         with self.artifact_paths["META_PATH"].open("r", encoding="utf-8") as handle:
             meta = json.load(handle)
         meta["retrieval_field_signature"] = "stale-signature"
         self.artifact_paths["META_PATH"].write_text(json.dumps(meta), encoding="utf-8")
 
-        def fake_launch(model_path: str, target_entry_count: int, reason: str, missing_entry_count: int = 0) -> dict[str, object]:
+        def fake_launch(
+            model_path: str, target_entry_count: int, reason: str, missing_entry_count: int = 0
+        ) -> dict[str, object]:
             del model_path, target_entry_count
             return utils.build_background_rebuild_notice(reason, missing_entry_count)
 
@@ -750,13 +793,22 @@ class ChatEventTests(unittest.TestCase):
             tags=[],
             validate_reference_doc_path=False,
         )
-        entry = {"id": "conv-uncached", "created_at": "2026-01-01T00:00:00", "updated_at": "2026-01-01T00:00:00", **payload}
+        entry = {
+            "id": "conv-uncached",
+            "created_at": "2026-01-01T00:00:00",
+            "updated_at": "2026-01-01T00:00:00",
+            **payload,
+        }
         utils.ensure_sqlite_store_ready()
         with closing(utils.get_sqlite_connection()) as connection:
-            utils.upsert_store_entries([entry, *utils.build_field_record_entries(entry)], connection=connection)
+            utils.upsert_store_entries(
+                [entry, *utils.build_field_record_entries(entry)], connection=connection
+            )
             connection.commit()
 
-        def fake_launch(model_path: str, target_entry_count: int, reason: str, missing_entry_count: int = 0) -> dict[str, object]:
+        def fake_launch(
+            model_path: str, target_entry_count: int, reason: str, missing_entry_count: int = 0
+        ) -> dict[str, object]:
             del model_path, target_entry_count
             return utils.build_background_rebuild_notice(reason, missing_entry_count)
 
@@ -780,14 +832,21 @@ class ChatEventTests(unittest.TestCase):
             tags=[],
             validate_reference_doc_path=False,
         )
-        entry = {"id": "conv-invalid-cache", "created_at": "2026-01-01T00:00:00", "updated_at": "2026-01-01T00:00:00", **payload}
+        entry = {
+            "id": "conv-invalid-cache",
+            "created_at": "2026-01-01T00:00:00",
+            "updated_at": "2026-01-01T00:00:00",
+            **payload,
+        }
         self._store_and_index([entry, *utils.build_field_record_entries(entry)], embedder, model_dir)
         with self.artifact_paths["META_PATH"].open("r", encoding="utf-8") as handle:
             meta = json.load(handle)
         meta["dim"] = int(meta["dim"]) + 1
         self.artifact_paths["META_PATH"].write_text(json.dumps(meta), encoding="utf-8")
 
-        def fake_launch(model_path: str, target_entry_count: int, reason: str, missing_entry_count: int = 0) -> dict[str, object]:
+        def fake_launch(
+            model_path: str, target_entry_count: int, reason: str, missing_entry_count: int = 0
+        ) -> dict[str, object]:
             del model_path, target_entry_count
             return utils.build_background_rebuild_notice(reason, missing_entry_count)
 

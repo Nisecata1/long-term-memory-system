@@ -1,6 +1,5 @@
 """HTTP adapter checks independent of databases and the NiceGUI runtime."""
 
-from http.server import BaseHTTPRequestHandler, HTTPServer
 import json
 import os
 import socket
@@ -8,6 +7,7 @@ import sys
 import threading
 import types
 import unittest
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from unittest import mock
 
 import httpx
@@ -19,14 +19,19 @@ from frontend.client import ApiError, MemoryClient, api_url
 class HTTPClientTests(unittest.IsolatedAsyncioTestCase):
     async def test_remote_prefix_conversation_mapping_and_edit_fingerprint(self):
         requests = []
+
         def receive(request):
             requests.append(request)
             return httpx.Response(200, json={"id": "conv-test"})
+
         async with MemoryClient("https://memory.example/space/") as client:
             await client.http.aclose()
             client.http = httpx.AsyncClient(base_url=client.url, transport=httpx.MockTransport(receive))
             await client.call("save_conversation", {"title": "会话"})
-            await client.call("update", {"id": "conv-test", "changes": {"title": "新标题"}, "expected_record_hash": "fingerprint"})
+            await client.call(
+                "update",
+                {"id": "conv-test", "changes": {"title": "新标题"}, "expected_record_hash": "fingerprint"},
+            )
             await client.detail("conv-test", message_ids=["m-1", "m-2"])
         self.assertEqual(str(requests[0].url), "https://memory.example/space/api/v1/conversations")
         self.assertEqual(json.loads(requests[0].content), {"title": "会话"})
@@ -35,9 +40,11 @@ class HTTPClientTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_write_connection_failure_is_not_retried(self):
         attempts = []
+
         def disconnect(request):
             attempts.append(request)
             raise httpx.ReadError("lost response", request=request)
+
         async with MemoryClient() as client:
             await client.http.aclose()
             client.http = httpx.AsyncClient(base_url=client.url, transport=httpx.MockTransport(disconnect))
@@ -47,7 +54,10 @@ class HTTPClientTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_conflict_details_and_address_validation(self):
         def conflict(request):
-            return httpx.Response(409, json={"error": {"code": "RECORD_CHANGED", "message": "需要合并", "details": {"id": "x"}}})
+            return httpx.Response(
+                409, json={"error": {"code": "RECORD_CHANGED", "message": "需要合并", "details": {"id": "x"}}}
+            )
+
         async with MemoryClient() as client:
             await client.http.aclose()
             client.http = httpx.AsyncClient(base_url=client.url, transport=httpx.MockTransport(conflict))
@@ -60,7 +70,10 @@ class HTTPClientTests(unittest.IsolatedAsyncioTestCase):
                 api_url(value)
         async with MemoryClient() as client:
             await client.http.aclose()
-            client.http = httpx.AsyncClient(base_url=client.url, transport=httpx.MockTransport(lambda request: httpx.Response(200, json=[])))
+            client.http = httpx.AsyncClient(
+                base_url=client.url,
+                transport=httpx.MockTransport(lambda request: httpx.Response(200, json=[])),
+            )
             with self.assertRaises(ApiError):
                 await client.status()
 
@@ -99,8 +112,10 @@ class FrontendLauncherTests(unittest.TestCase):
         server, thread = _start_stub_server({"status": "ok", "service": "memory-rag-frontend"})
         port = server.server_address[1]
         try:
-            with mock.patch("frontend.__main__.webbrowser.open") as open_browser, \
-                    mock.patch("frontend.__main__.time.sleep") as sleep_mock:
+            with (
+                mock.patch("frontend.__main__.webbrowser.open") as open_browser,
+                mock.patch("frontend.__main__.time.sleep") as sleep_mock,
+            ):
                 self.assertEqual(frontend_main.main(["--port", str(port), "--show"]), 0)
                 open_browser.assert_called_once_with(f"http://127.0.0.1:{port}/")
                 sleep_mock.assert_called_once()
@@ -138,9 +153,13 @@ class FrontendLauncherTests(unittest.TestCase):
             started.append((host, listen_port, show, os.environ.get("MEMORY_API_URL")))
 
         fake_app = types.SimpleNamespace(start=fake_start)
-        with mock.patch.dict(sys.modules, {"frontend.app": fake_app}), \
-                mock.patch.dict(os.environ, {}, clear=False):
+        with (
+            mock.patch.dict(sys.modules, {"frontend.app": fake_app}),
+            mock.patch.dict(os.environ, {}, clear=False),
+        ):
             os.environ.pop("MEMORY_API_URL", None)
-            code = frontend_main.main(["--port", str(port), "--backend-url", "http://127.0.0.1:19999", "--show"])
+            code = frontend_main.main(
+                ["--port", str(port), "--backend-url", "http://127.0.0.1:19999", "--show"]
+            )
         self.assertEqual(code, 0)
         self.assertEqual(started, [("127.0.0.1", port, True, "http://127.0.0.1:19999")])

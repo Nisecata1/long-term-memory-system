@@ -11,7 +11,7 @@ import server_utils as utils
 
 class MemoryStoreTransactionTests(unittest.TestCase):
     def setUp(self) -> None:
-        self._sqlite_backend_patch=patch.object(utils, "STORAGE_BACKEND", "sqlite")
+        self._sqlite_backend_patch = patch.object(utils, "STORAGE_BACKEND", "sqlite")
         self._sqlite_backend_patch.start()
         self.addCleanup(self._sqlite_backend_patch.stop)
         self.stack = ExitStack()
@@ -61,10 +61,12 @@ class MemoryStoreTransactionTests(unittest.TestCase):
         self.assertEqual([entry["id"] for entry in found], [entry["id"] for entry in self.entries()])
 
     def test_main_and_derived_records_rollback_together(self) -> None:
-        with self.assertRaisesRegex(RuntimeError, "abort after both writes"):
-            with self.store.transaction() as transaction:
-                utils.upsert_store_entries(self.entries(), connection=transaction)
-                raise RuntimeError("abort after both writes")
+        with (
+            self.assertRaisesRegex(RuntimeError, "abort after both writes"),
+            self.store.transaction() as transaction,
+        ):
+            utils.upsert_store_entries(self.entries(), connection=transaction)
+            raise RuntimeError("abort after both writes")
         self.assertEqual(utils.fetch_store_entries_by_ids([entry["id"] for entry in self.entries()]), [])
 
     def test_factory_uses_current_explicit_database_path(self) -> None:
@@ -92,7 +94,15 @@ class MemoryStoreTransactionTests(unittest.TestCase):
         self.assertEqual(found[0]["raw_dialogue"], "")
         stored = utils.fetch_store_entries_by_ids([entry["id"]])[0]
         self.assertIsInstance(stored["raw_dialogue"], dict)
-        for key in ("id", "memory_kind", "title", "short_summary", "tags", "source_paths", "reference_doc_path"):
+        for key in (
+            "id",
+            "memory_kind",
+            "title",
+            "short_summary",
+            "tags",
+            "source_paths",
+            "reference_doc_path",
+        ):
             self.assertEqual(found[0][key], stored[key])
 
 

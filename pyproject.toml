@@ -1,0 +1,57 @@
+[project]
+name = "long-term-memory-system"
+version = "0.1.0"
+requires-python = ">=3.10"
+
+[tool.ruff]
+target-version = "py310"
+line-length = 110
+extend-exclude = ["benchmark", ".venv", "__pycache__"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM"]
+ignore = ["E501"]
+
+[tool.ruff.lint.isort]
+known-first-party = [
+    "api_http",
+    "app_runtime",
+    "app_security",
+    "application",
+    "config_directory",
+    "config_service",
+    "config_settings",
+    "dialogue_records",
+    "embedding_utils",
+    "frontend",
+    "index_integrity",
+    "memory_access",
+    "memory_domain",
+    "memory_service",
+    "memory_store",
+    "migration",
+    "mongo_runtime",
+    "mongo_store",
+    "process_locking",
+    "record_codec",
+    "runtime_config",
+    "server_utils",
+    "timeline_renderer",
+    "vector_encoder",
+    "vector_index",
+    "windows_launch",
+    "write_ahead_log",
+]
+
+[tool.ruff.format]
+quote-style = "double"
+indent-style = "space"
+line-ending = "lf"
+
+[tool.mypy]
+python_version = "3.10"
+ignore_missing_imports = true
+check_untyped_defs = true
+disallow_untyped_defs = true
+warn_unused_ignores = true
+exclude = ["^benchmark/", "^tests/", "^models/", "^assets/", "^wal/"]

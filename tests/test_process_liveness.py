@@ -15,7 +15,10 @@ class ProcessLivenessTests(unittest.TestCase):
     def test_probe_never_signals_a_live_child(self) -> None:
         process = subprocess.Popen(
             [sys.executable, "-u", "-c", "import sys; sys.stdin.readline(); print('survived')"],
-            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
         )
         try:
             with patch.object(utils.os, "kill", side_effect=AssertionError("Windows probe must not signal")):
@@ -40,7 +43,10 @@ class ProcessLivenessTests(unittest.TestCase):
     def test_unknown_probe_failure_is_conservative_and_handles_are_closed(self) -> None:
         api = MagicMock()
         api.OpenProcess.return_value = None
-        with patch.object(ctypes, "WinDLL", return_value=api), patch.object(ctypes, "get_last_error") as error:
+        with (
+            patch.object(ctypes, "WinDLL", return_value=api),
+            patch.object(ctypes, "get_last_error") as error,
+        ):
             error.return_value = 5
             self.assertTrue(utils.is_process_alive(123))
             error.return_value = 87

@@ -1,8 +1,8 @@
 from __future__ import annotations
 
 import copy
-from functools import partial
 import unittest
+from functools import partial
 from unittest.mock import Mock
 
 from memory_access import read_details, read_search_records
@@ -58,7 +58,11 @@ class MemoryAccessDetailTests(unittest.TestCase):
         self.assertEqual(result["ids"], ["chat-a", "missing", "chat-b", "other-a"])
         self.assertEqual([entry["id"] for entry in result["records"]], ["chat-a", "chat-b", "other-a"])
         self.assertEqual(result["missing_ids"], ["missing"])
-        first_ids = [message["message_id"] for message in result["records"][0]["raw_dialogue"]["messages"] if "message_id" in message]
+        first_ids = [
+            message["message_id"]
+            for message in result["records"][0]["raw_dialogue"]["messages"]
+            if "message_id" in message
+        ]
         self.assertEqual(first_ids, ["m-1", "m-2", "m-3", "m-4"])
         self.assertEqual(result["records"][2], other)
         self.assertEqual([chat_a, chat_b, other], before)
@@ -70,7 +74,9 @@ class MemoryAccessDetailTests(unittest.TestCase):
                 read_records = Mock(return_value=[source])
                 build_context = Mock(side_effect=AssertionError("Full reads must not select a context"))
                 result = read_details(
-                    ["chat-a"], ignored_anchors, full_dialogue=True,
+                    ["chat-a"],
+                    ignored_anchors,
+                    full_dialogue=True,
                     read_records=read_records,
                     normalize_ids=normalize_ids,
                     build_context=build_context,
@@ -97,7 +103,8 @@ class MemoryAccessDetailTests(unittest.TestCase):
                 build_context = Mock()
                 with self.assertRaisesRegex(ValueError, "matched_message_ids"):
                     read_details(
-                        ["chat-a"], anchors,
+                        ["chat-a"],
+                        anchors,
                         read_records=read_records,
                         normalize_ids=normalize_ids,
                         build_context=build_context,
@@ -108,7 +115,8 @@ class MemoryAccessDetailTests(unittest.TestCase):
     def test_empty_anchor_list_keeps_the_existing_tail_preview_behavior(self) -> None:
         source = chat("chat-a", count=8)
         result = read_details(
-            ["chat-a"], {"chat-a": []},
+            ["chat-a"],
+            {"chat-a": []},
             read_records=lambda _: [source],
             normalize_ids=normalize_ids,
             build_context=partial(build_dialogue_context, return_message_num=1),
@@ -116,7 +124,9 @@ class MemoryAccessDetailTests(unittest.TestCase):
         view = result["records"][0]["raw_dialogue"]
         self.assertEqual(view["context"]["mode"], "tail_preview")
         self.assertEqual(view["context"]["reason"], "no_anchors")
-        self.assertEqual([item["message_id"] for item in view["messages"] if "message_id" in item], ["m-5", "m-6", "m-7"])
+        self.assertEqual(
+            [item["message_id"] for item in view["messages"] if "message_id" in item], ["m-5", "m-6", "m-7"]
+        )
 
 
 class MemoryAccessSearchTests(unittest.TestCase):
@@ -127,7 +137,9 @@ class MemoryAccessSearchTests(unittest.TestCase):
         read_parents = Mock(side_effect=AssertionError("Already loaded parent was re-read"))
         before = copy.deepcopy([child, parent])
         result = read_search_records(
-            ["field-a", "chat-a"], read_entries=read_entries, read_parents=read_parents,
+            ["field-a", "chat-a"],
+            read_entries=read_entries,
+            read_parents=read_parents,
         )
         read_entries.assert_called_once_with(["field-a", "chat-a"])
         read_parents.assert_not_called()
@@ -137,25 +149,34 @@ class MemoryAccessSearchTests(unittest.TestCase):
 
     def test_all_missing_parents_are_fetched_in_one_deduplicated_batch(self) -> None:
         direct_parent = {"id": "chat-c", "memory_kind": "conversation", "title": "already read"}
-        children = [field_record("a1", "chat-a"), field_record("a2", "chat-a"), field_record("b1", "chat-b"), field_record("c1", "chat-c")]
+        children = [
+            field_record("a1", "chat-a"),
+            field_record("a2", "chat-a"),
+            field_record("b1", "chat-b"),
+            field_record("c1", "chat-c"),
+        ]
         parent_a = {"id": "chat-a", "memory_kind": "conversation", "title": "a"}
         parent_b = {"id": "chat-b", "memory_kind": "conversation", "title": "b"}
         read_entries = Mock(return_value=[*children, direct_parent])
         read_parents = Mock(return_value=[parent_b, parent_a])
         result = read_search_records(
             ["a1", "a2", "b1", "c1", "chat-c"],
-            read_entries=read_entries, read_parents=read_parents,
+            read_entries=read_entries,
+            read_parents=read_parents,
         )
         read_parents.assert_called_once_with(["chat-a", "chat-b"])
         self.assertEqual(set(result.direct_by_id), {"a1", "a2", "b1", "c1", "chat-c"})
-        self.assertEqual(result.public_by_id, {"chat-a": parent_a, "chat-b": parent_b, "chat-c": direct_parent})
+        self.assertEqual(
+            result.public_by_id, {"chat-a": parent_a, "chat-b": parent_b, "chat-c": direct_parent}
+        )
 
     def test_missing_and_internal_parents_do_not_create_public_results(self) -> None:
         orphan = field_record("orphan", "missing-parent")
         invalid_parent = field_record("missing-parent", "another-parent")
         unrelated = {"id": "unrelated", "memory_kind": "conversation"}
         result = read_search_records(
-            ["orphan"], read_entries=lambda _: [orphan],
+            ["orphan"],
+            read_entries=lambda _: [orphan],
             read_parents=lambda _: [invalid_parent, unrelated],
         )
         self.assertEqual(result.direct_by_id, {"orphan": orphan})

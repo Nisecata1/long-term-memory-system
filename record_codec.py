@@ -1,19 +1,23 @@
 """Record encoding shared by storage adapters; performs no database IO."""
+
 from __future__ import annotations
+
 import json
 from typing import Any
+
 CONVERSATION_DIALOGUE_FIELD_NAME = "raw_dialogue"
 
+
 class RecordCodec:
+    policy: Any
+
     def resolve_field_record_value(self, entry: dict[str, Any], source_field_name: str) -> Any:
         return self.load_field_record_value_json(
             source_field_name, entry.get("source_field_value_json"), entry.get("source_field_value_text")
         )
 
-
     def dump_json_string_list(self, values: list[str] | None) -> str:
         return json.dumps(self.policy.normalize_list(values), ensure_ascii=False)
-
 
     def load_json_string_list(self, value: Any) -> list[str]:
         if value is None:
@@ -31,12 +35,10 @@ class RecordCodec:
             return []
         return self.policy.normalize_list([str(item or "").strip() for item in parsed])
 
-
     def dump_raw_dialogue(self, value: str | dict[str, Any] | None) -> str:
         if isinstance(value, dict):
             return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
         return str(value or "")
-
 
     def load_raw_dialogue(self, value: Any) -> str | dict[str, Any]:
         raw_text = str(value or "")
@@ -54,14 +56,12 @@ class RecordCodec:
             return raw_text
         return normalized if isinstance(normalized, dict) else raw_text
 
-
     def dump_field_record_value_json(self, field_value: str | list[str] | dict[str, Any]) -> str:
         if isinstance(field_value, dict):
             return json.dumps(field_value, ensure_ascii=False, separators=(",", ":"))
         if isinstance(field_value, list):
             return json.dumps(self.policy.normalize_list(field_value), ensure_ascii=False)
         return json.dumps(str(field_value or ""), ensure_ascii=False)
-
 
     def render_field_record_value_text(self, field_value: str | list[str] | dict[str, Any]) -> str:
         if isinstance(field_value, dict):
@@ -71,7 +71,6 @@ class RecordCodec:
         if isinstance(field_value, list):
             return "，".join(self.policy.normalize_list(field_value))
         return str(field_value or "")
-
 
     def load_field_record_value_json(
         self, source_field_name: str, json_text: Any, fallback_text: Any
@@ -95,7 +94,6 @@ class RecordCodec:
         if source_field_name == "tags":
             return self.policy.normalize_list(str(fallback_text or "").split("，"))
         return str(fallback_text or "")
-
 
     def build_sqlite_entry_row(self, entry: dict[str, Any]) -> dict[str, Any]:
         normalized_memory_kind = str(entry.get("memory_kind") or "").strip()
@@ -131,7 +129,6 @@ class RecordCodec:
                 "source_field_value_json": self.dump_field_record_value_json(field_value),
             }
         raise RuntimeError(f"Unsupported memory_kind for row conversion: {normalized_memory_kind}")
-
 
     def build_entry_from_sqlite_row(
         self, row: dict[str, Any], *, include_dialogue: bool = True
@@ -185,10 +182,9 @@ class RecordCodec:
             "retrieval_fields": self.load_json_string_list(row_data.get("retrieval_fields_json")),
         }
 
-
     def build_detail_record_from_sqlite_row(self, row: dict[str, Any]) -> dict[str, Any]:
         row_data = dict(row)
-        record = {
+        record: dict[str, Any] = {
             "id": str(row_data.pop("id", "") or "").strip(),
             "memory_kind": str(row_data.pop("memory_kind", "") or "").strip(),
             "created_at": str(row_data.pop("created_at", "") or "").strip(),
@@ -204,5 +200,3 @@ class RecordCodec:
             else:
                 record[field_name] = str(value or "")
         return record
-
-

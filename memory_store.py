@@ -7,14 +7,15 @@ paths when importing the module.
 
 from __future__ import annotations
 
-import json
-from record_codec import RecordCodec
 import sqlite3
 import threading
-from contextlib import closing, contextmanager
+from collections.abc import Callable, Iterator
+from contextlib import AbstractContextManager, closing, contextmanager
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Callable, ContextManager, Iterator, Protocol
+from typing import Any, Protocol
+
+from record_codec import RecordCodec
 
 SQLITE_SCHEMA_VERSION = 4  # SQLite 主数据层自己的 schema 版本；和 memory.store_version 分开维护。
 
@@ -125,7 +126,7 @@ class MemoryStore(Protocol):
     def fetch_search_entries_by_ids(self, record_ids: list[str]) -> list[dict[str, Any]]: ...
     def fetch_search_parents_by_ids(self, record_ids: list[str]) -> list[dict[str, Any]]: ...
     def iter_public_entries_for_timeline(self, batch_size: int = 200) -> Iterator[list[dict[str, Any]]]: ...
-    def transaction(self) -> ContextManager[Any]: ...
+    def transaction(self) -> AbstractContextManager[Any]: ...
     def upsert_store_entries(self, entries: list[dict[str, Any]], connection: Any = None) -> None: ...
     def delete_store_entries_by_ids(self, record_ids: list[str], connection: Any = None) -> None: ...
     def fetch_store_entry_by_id(self, record_id: str) -> dict[str, Any] | None: ...
@@ -168,7 +169,6 @@ class SQLiteMemoryStore(RecordCodec):
             except BaseException:
                 connection.rollback()
                 raise
-
 
     def _light_public_query(self, columns: tuple[str, ...] | None = None) -> str:
         """Use physical tables, so even SQL authorization never touches raw JSON.
@@ -259,6 +259,7 @@ class SQLiteMemoryStore(RecordCodec):
         self, connection: sqlite3.Connection | StoreTransaction
     ) -> list[dict[str, Any]]:
         db = unwrap_connection(connection)
+        assert db is not None
         rows = db.execute(
             f"SELECT {', '.join(SQLITE_ENTRY_COLUMNS)}, source_field_value_text, source_field_value_json "
             f"FROM {PUBLIC_MEMORY_VIEW} ORDER BY {SQLITE_ENTRY_ORDER_BY}"
@@ -266,16 +267,9 @@ class SQLiteMemoryStore(RecordCodec):
         return [self.build_entry_from_sqlite_row(row) for row in rows]
 
     def clear_field_records(self, connection: sqlite3.Connection | StoreTransaction) -> None:
-        unwrap_connection(connection).execute("DELETE FROM field_records")
-
-
-
-
-
-
-
-
-
+        db = unwrap_connection(connection)
+        assert db is not None
+        db.execute("DELETE FROM field_records")
 
     def ensure_supported_sqlite_schema_version(
         self,
@@ -289,7 +283,7 @@ class SQLiteMemoryStore(RecordCodec):
         )
         current_schema_version = int(connection.execute("PRAGMA user_version").fetchone()[0] or 0)
         if current_schema_version not in resolved_allowed_versions:
-            expected_versions = ", ".join((str(version) for version in sorted(resolved_allowed_versions)))
+            expected_versions = ", ".join(str(version) for version in sorted(resolved_allowed_versions))
             raise RuntimeError(
                 f"Unsupported SQLite schema version {current_schema_version}; expected one of: {expected_versions}."
             )
@@ -479,7 +473,7 @@ class SQLiteMemoryStore(RecordCodec):
         normalized_ids = self.policy.normalize_record_ids(record_ids)
         if not normalized_ids:
             return []
-        placeholders = ",".join(("?" for _ in normalized_ids))
+        placeholders = ",".join("?" for _ in normalized_ids)
         owned_connection = connection is None
         if owned_connection:
             self.ensure_sqlite_store_ready()
@@ -505,7 +499,6 @@ class SQLiteMemoryStore(RecordCodec):
                 return memory_kind
         return None
 
-
     def fetch_detail_records_by_ids(self, record_ids: list[str]) -> list[dict[str, Any]]:
         self.ensure_sqlite_store_ready()
         normalized_ids = self.policy.normalize_record_ids(record_ids)
@@ -524,7 +517,7 @@ class SQLiteMemoryStore(RecordCodec):
         ]
         with closing(self.get_sqlite_connection()) as connection:
             if unresolved_ids:
-                placeholders = ",".join(("?" for _ in unresolved_ids))
+                placeholders = ",".join("?" for _ in unresolved_ids)
                 rows = connection.execute(
                     f"SELECT id, memory_kind FROM memory_registry WHERE id IN ({placeholders})",
                     unresolved_ids,
@@ -534,21 +527,21 @@ class SQLiteMemoryStore(RecordCodec):
                     memory_kind = str(row["memory_kind"] or "").strip()
                     if memory_kind in DETAIL_TABLE_BY_MEMORY_KIND:
                         memory_kind_by_id[record_id] = memory_kind
-            ids_by_memory_kind = {memory_kind: [] for memory_kind in DETAIL_TABLE_BY_MEMORY_KIND}
+            ids_by_memory_kind: dict[str, list[str]] = {
+                memory_kind: [] for memory_kind in DETAIL_TABLE_BY_MEMORY_KIND
+            }
             for record_id in normalized_ids:
-                memory_kind = memory_kind_by_id.get(record_id)
-                if memory_kind in ids_by_memory_kind:
-                    ids_by_memory_kind[memory_kind].append(record_id)
+                resolved_kind = memory_kind_by_id.get(record_id)
+                if resolved_kind is not None and resolved_kind in ids_by_memory_kind:
+                    ids_by_memory_kind[resolved_kind].append(record_id)
             detail_record_map: dict[str, dict[str, Any]] = {}
             for memory_kind, ids_for_kind in ids_by_memory_kind.items():
                 if not ids_for_kind:
                     continue
                 table_name = DETAIL_TABLE_BY_MEMORY_KIND[memory_kind]
                 detail_columns = DETAIL_COLUMNS_BY_MEMORY_KIND[memory_kind]
-                selected_detail_columns = ", ".join(
-                    (f"detail.{column_name}" for column_name in detail_columns)
-                )
-                placeholders = ",".join(("?" for _ in ids_for_kind))
+                selected_detail_columns = ", ".join(f"detail.{column_name}" for column_name in detail_columns)
+                placeholders = ",".join("?" for _ in ids_for_kind)
                 rows = connection.execute(
                     f"""
                 SELECT
@@ -576,7 +569,7 @@ class SQLiteMemoryStore(RecordCodec):
         normalized_ids = self.policy.normalize_record_ids(record_ids)
         if not normalized_ids:
             return []
-        placeholders = ",".join(("?" for _ in normalized_ids))
+        placeholders = ",".join("?" for _ in normalized_ids)
         owned_connection = connection is None
         if owned_connection:
             self.ensure_sqlite_store_ready()
@@ -643,7 +636,7 @@ class SQLiteMemoryStore(RecordCodec):
         normalized_ids = self.policy.normalize_record_ids(record_ids)
         if not normalized_ids:
             return
-        placeholders = ",".join(("?" for _ in normalized_ids))
+        placeholders = ",".join("?" for _ in normalized_ids)
         owned_connection = connection is None
         if owned_connection:
             self.ensure_sqlite_store_ready()
@@ -658,7 +651,7 @@ class SQLiteMemoryStore(RecordCodec):
                 if str(row["memory_kind"] or "").strip() == "conversation" and str(row["id"] or "").strip()
             ]
             if conversation_ids:
-                detail_placeholders = ",".join(("?" for _ in conversation_ids))
+                detail_placeholders = ",".join("?" for _ in conversation_ids)
                 db.execute(f"DELETE FROM conversations WHERE id IN ({detail_placeholders})", conversation_ids)
             db.execute(f"DELETE FROM memory_registry WHERE id IN ({placeholders})", normalized_ids)
             if owned_connection:
@@ -671,7 +664,7 @@ class SQLiteMemoryStore(RecordCodec):
         self, source_ids: list[str], connection: sqlite3.Connection | None = None
     ) -> None:
         normalized_source_ids = self.policy.normalize_record_ids(source_ids)
-        placeholders = ",".join(("?" for _ in normalized_source_ids))
+        placeholders = ",".join("?" for _ in normalized_source_ids)
         owned_connection = connection is None
         if owned_connection:
             self.ensure_sqlite_store_ready()
@@ -709,7 +702,7 @@ class SQLiteMemoryStore(RecordCodec):
         ]
         if not normalized_source_memory_id or not normalized_field_names:
             return
-        placeholders = ",".join(("?" for _ in normalized_field_names))
+        placeholders = ",".join("?" for _ in normalized_field_names)
         owned_connection = connection is None
         if owned_connection:
             self.ensure_sqlite_store_ready()
@@ -743,7 +736,7 @@ class SQLiteMemoryStore(RecordCodec):
         ]
         if not normalized_source_memory_id or not normalized_field_names:
             return []
-        placeholders = ",".join(("?" for _ in normalized_field_names))
+        placeholders = ",".join("?" for _ in normalized_field_names)
         rows = connection.execute(
             f"""
         SELECT id
@@ -781,7 +774,7 @@ class SQLiteMemoryStore(RecordCodec):
         ]
         if not normalized_source_ids:
             return []
-        placeholders = ",".join(("?" for _ in normalized_source_ids))
+        placeholders = ",".join("?" for _ in normalized_source_ids)
         public_entries = self.fetch_public_memory_entries_by_ids(normalized_source_ids)
         with closing(self.get_sqlite_connection()) as connection:
             field_rows = connection.execute(
@@ -812,7 +805,7 @@ class SQLiteMemoryStore(RecordCodec):
         return self.policy.sort_entries(family_entries)
 
     def fetch_ordered_store_entry_ids(self) -> list[str]:
-        ordered_ids = []
+        ordered_ids: list[str] = []
         for batch in self.iter_index_entries_in_batches():
             ordered_ids.extend(
                 entry_id for entry_id, _, _ in self.policy.build_indexable_entry_payloads(batch)
@@ -843,7 +836,7 @@ class SQLiteMemoryStore(RecordCodec):
             with closing(self.get_sqlite_connection()) as connection:
                 rows = connection.execute(
                     f"""
-                SELECT {', '.join(SQLITE_ENTRY_COLUMNS)}, source_field_value_text, source_field_value_json
+                SELECT {", ".join(SQLITE_ENTRY_COLUMNS)}, source_field_value_text, source_field_value_json
                 FROM {ALL_MEMORY_VIEW}
                 ORDER BY {SQLITE_ENTRY_ORDER_BY}
                 LIMIT ? OFFSET ?
@@ -884,7 +877,6 @@ class SQLiteMemoryStore(RecordCodec):
             offset += size
 
     def ensure_sqlite_store_ready(self) -> None:
-        with self.init_lock:
-            with closing(self.get_sqlite_connection()) as connection:
-                self.initialize_sqlite_schema(connection)
-                connection.commit()
+        with self.init_lock, closing(self.get_sqlite_connection()) as connection:
+            self.initialize_sqlite_schema(connection)
+            connection.commit()

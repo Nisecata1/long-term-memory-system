@@ -3,12 +3,12 @@
 import copy
 from functools import partial
 from pathlib import Path
+from typing import Any
 from urllib.parse import quote
 
 from nicegui import app, ui
 
 from .client import ApiError, MemoryClient
-
 
 KINDS = {"conversation": "会话"}
 VIEWS = {"search": ("搜索", "search", None), "conversations": ("会话", "chat_bubble_outline", "conversation")}
@@ -16,20 +16,23 @@ CREATE_TOOLS = {"conversation": "save_conversation"}
 
 
 class Workspace:
-    def __init__(self, record_id=None):
+    """Interactive NiceGUI workspace managing memory search, browsing, and editing."""
+
+    def __init__(self, record_id: str | None = None) -> None:
         self.api = MemoryClient()
         self.initial_record = record_id
         self.view = "search"
         self.page = 1
-        self.selected = None
-        self.detail = None
+        self.selected: dict[str, Any] | None = None
+        self.detail: dict[str, Any] | None = None
         self.message_page = 0
         self.load_generation = 0
         self.detail_generation = 0
         self.status_busy = False
-        self.nav_buttons = {}
+        self.nav_buttons: dict[str, Any] = {}
 
-    def mount(self):
+    def mount(self) -> None:
+        """Build the workspace UI layout and start lifecycle timers."""
         ui.add_css(Path(__file__).with_name("styles.css").read_text(encoding="utf-8"))
         with ui.element("div").classes("memory-shell"):
             with ui.element("aside").classes("memory-nav"):
@@ -38,37 +41,65 @@ class Workspace:
                     ui.label("长期记忆").classes("brand-name")
                 ui.label("MEMORY WORKSPACE").classes("nav-caption")
                 for key, (label, icon, _) in VIEWS.items():
-                    self.nav_buttons[key] = ui.button(label, icon=icon, on_click=partial(self.switch_view, key)).props("flat no-caps align=left").classes("nav-item")
+                    self.nav_buttons[key] = (
+                        ui.button(label, icon=icon, on_click=partial(self.switch_view, key))
+                        .props("flat no-caps align=left")
+                        .classes("nav-item")
+                    )
                 ui.space()
                 with ui.element("div").classes("connection-block"):
                     self.connection = ui.label("正在连接").classes("connection-state")
                     ui.label(self.api.url.rstrip("/")).classes("connection-address")
-                    ui.button("重新连接", icon="refresh", on_click=self.reconnect).props("flat dense no-caps").classes("reconnect")
+                    ui.button("重新连接", icon="refresh", on_click=self.reconnect).props(
+                        "flat dense no-caps"
+                    ).classes("reconnect")
             with ui.element("main").classes("memory-main"):
                 with ui.row().classes("workspace-heading items-center justify-between"):
                     with ui.column().classes("gap-1"):
                         self.heading = ui.label("搜索记忆").classes("page-title")
                         self.caption = ui.label("从已归档会话中查找内容").classes("page-caption")
-                    ui.button("新增会话", icon="add", on_click=partial(self.create_record, "conversation")).props("unelevated no-caps").classes("new-button")
+                    ui.button(
+                        "新增会话", icon="add", on_click=partial(self.create_record, "conversation")
+                    ).props("unelevated no-caps").classes("new-button")
                 self.banner = ui.label("").classes("status-banner")
                 self.banner.set_visibility(False)
                 with ui.element("div").classes("workspace-columns"):
                     with ui.element("section").classes("list-pane"):
                         with ui.row().classes("filter-row items-center"):
-                            self.query = ui.input(placeholder="用一句话查找记忆").props("outlined dense clearable").classes("query-input")
+                            self.query = (
+                                ui.input(placeholder="用一句话查找记忆")
+                                .props("outlined dense clearable")
+                                .classes("query-input")
+                            )
                             self.query.on("keydown.enter", self.refresh)
-                            self.search_button = ui.button(icon="search", on_click=self.refresh).props('flat round aria-label="查询"').tooltip("查询")
+                            self.search_button = (
+                                ui.button(icon="search", on_click=self.refresh)
+                                .props('flat round aria-label="查询"')
+                                .tooltip("查询")
+                            )
                         with ui.row().classes("search-options items-center") as self.search_options:
-                            self.top_k = ui.number("记忆数", value=5, min=1, max=20, precision=0).props("outlined dense").classes("limit-input")
-                            self.message_top_k = ui.number("代表消息数", value=3, min=1, precision=0).props("outlined dense").classes("limit-input")
+                            self.top_k = (
+                                ui.number("记忆数", value=5, min=1, max=20, precision=0)
+                                .props("outlined dense")
+                                .classes("limit-input")
+                            )
+                            self.message_top_k = (
+                                ui.number("代表消息数", value=3, min=1, precision=0)
+                                .props("outlined dense")
+                                .classes("limit-input")
+                            )
                         with ui.row().classes("list-meta items-center justify-between"):
                             self.list_label = ui.label("最近更新")
                             self.list_count = ui.label("")
                         self.results = ui.column().classes("result-list gap-0")
                         with ui.row().classes("pagination items-center justify-between") as self.pagination:
-                            self.previous = ui.button("上一页", on_click=partial(self.change_page, -1)).props("flat dense no-caps")
+                            self.previous = ui.button("上一页", on_click=partial(self.change_page, -1)).props(
+                                "flat dense no-caps"
+                            )
                             self.page_label = ui.label("第 1 页")
-                            self.next = ui.button("下一页", on_click=partial(self.change_page, 1)).props("flat dense no-caps")
+                            self.next = ui.button("下一页", on_click=partial(self.change_page, 1)).props(
+                                "flat dense no-caps"
+                            )
                     self.inspector = ui.column().classes("detail-pane gap-0")
         self.show_empty_detail()
         self.poller = ui.timer(2, self.refresh_status, active=False)
@@ -76,31 +107,37 @@ class Workspace:
         ui.timer(0.05, self.initialize, once=True)
         self.update_navigation()
 
-    async def close(self):
+    async def close(self) -> None:
+        """Stop background status polling and close the HTTP client."""
         self.poller.deactivate()
         await self.api.close()
 
-    async def initialize(self):
+    async def initialize(self) -> None:
+        """Load initial backend status, list items, and optionally open a deep-linked record."""
         await self.refresh_status()
         await self.refresh()
         if self.initial_record:
             await self.open_record({"id": self.initial_record})
 
-    async def reconnect(self):
+    async def reconnect(self) -> None:
+        """Manually refresh both backend status and active list contents."""
         await self.refresh_status()
         await self.refresh()
 
-    async def refresh_status(self):
+    async def refresh_status(self) -> None:
+        """Poll backend status and update connection badge, banner, and rebuild polling."""
         if self.status_busy:
             return
         self.status_busy = True
         try:
             status = await self.api.status()
             self.connection.set_text("已连接 · " + str(status.get("record_count", 0)) + " 条记忆")
-            waiting = status.get("waiting_for_index", False)
+            waiting = bool(status.get("waiting_for_index", False))
             self.poller.active = waiting
             self.banner.set_visibility(not status.get("search_available", True))
-            self.banner.set_text("索引正在更新，详情仍可查看。" if waiting else "检索暂不可用，请检查后端索引状态。")
+            self.banner.set_text(
+                "索引正在更新，详情仍可查看。" if waiting else "检索暂不可用，请检查后端索引状态。"
+            )
         except ApiError as error:
             self.connection.set_text("连接中断")
             self.banner.set_text(str(error))
@@ -109,18 +146,26 @@ class Workspace:
         finally:
             self.status_busy = False
 
-    def update_navigation(self):
+    def update_navigation(self) -> None:
+        """Synchronize sidebar active states, headers, and search controls with ``self.view``."""
         for key, button in self.nav_buttons.items():
-            button.classes(add="nav-active" if key == self.view else "", remove="nav-active" if key != self.view else "")
-        labels = {"search": ("搜索记忆", "从已归档会话中查找内容"),
-                  "conversations": ("会话", "查看原始消息与会话摘要")}
+            button.classes(
+                add="nav-active" if key == self.view else "", remove="nav-active" if key != self.view else ""
+            )
+        labels = {
+            "search": ("搜索记忆", "从已归档会话中查找内容"),
+            "conversations": ("会话", "查看原始消息与会话摘要"),
+        }
         title, caption = labels[self.view]
         self.heading.set_text(title)
         self.caption.set_text(caption)
-        self.query.props("placeholder=" + ("用一句话查找记忆" if self.view == "search" else "筛选标题、摘要或标签"))
+        self.query.props(
+            "placeholder=" + ("用一句话查找记忆" if self.view == "search" else "筛选标题、摘要或标签")
+        )
         self.search_options.set_visibility(self.view == "search")
 
-    async def switch_view(self, view):
+    async def switch_view(self, view: str) -> None:
+        """Switch workspace tab, clear selection, and reload the visible list."""
         self.view = view
         self.page = 1
         self.query.set_value("")
@@ -130,11 +175,13 @@ class Workspace:
         self.update_navigation()
         await self.refresh()
 
-    async def change_page(self, delta):
+    async def change_page(self, delta: int) -> None:
+        """Advance or rewind the paginated memory list."""
         self.page = max(1, self.page + delta)
         await self.refresh(reset_page=False)
 
-    async def refresh(self, reset_page=True):
+    async def refresh(self, reset_page: bool = True) -> None:
+        """Execute semantic search or paginated listing while discarding stale in-flight responses."""
         if reset_page:
             self.page = 1
         self.load_generation += 1
@@ -145,8 +192,14 @@ class Workspace:
             query = (self.query.value or "").strip()
             semantic = self.view == "search" and bool(query)
             if semantic:
-                response = await self.api.call("search", {"query": query, "top_k": int(self.top_k.value or 5),
-                                                         "message_top_k": int(self.message_top_k.value or 3)})
+                response = await self.api.call(
+                    "search",
+                    {
+                        "query": query,
+                        "top_k": int(self.top_k.value or 5),
+                        "message_top_k": int(self.message_top_k.value or 3),
+                    },
+                )
                 if response.get("search_available") is False:
                     raise ApiError(response.get("message", "索引正在更新，检索暂不可用。"))
                 items, total = response["results"], len(response["results"])
@@ -173,7 +226,8 @@ class Workspace:
             if generation == self.load_generation:
                 self.search_button.enable()
 
-    def draw_results(self, items):
+    def draw_results(self, items: list[dict[str, Any]]) -> None:
+        """Render the search or listing result cards inside the left list pane."""
         self.results.clear()
         with self.results:
             if not items:
@@ -182,35 +236,44 @@ class Workspace:
                     ui.label("没有找到匹配记忆")
                     ui.label("调整查询条件，或新增一条记忆。").classes("empty-copy")
             for item in items:
-                with ui.button(on_click=partial(self.open_record, item)).props("flat no-caps align=left").classes("result-item"):
-                    with ui.column().classes("w-full gap-2"):
-                        with ui.row().classes("w-full items-center justify-between gap-2"):
-                            ui.label(KINDS.get(item["memory_kind"], item["memory_kind"])).classes("kind-label")
-                            if "score" in item:
-                                ui.label(f"相似度 {item['score']:.3f}").classes("result-time")
-                            else:
-                                ui.label(str(item.get("updated_at", "")).replace("T", " ")[:16]).classes("result-time")
-                        ui.label(item.get("title") or item["id"]).classes("result-title")
-                        ui.label(item.get("short_summary") or "").classes("result-summary")
-                        tags = item.get("tags", [])
-                        if tags:
-                            ui.label(" · ".join(tags[:4])).classes("result-tags")
+                with (
+                    ui.button(on_click=partial(self.open_record, item))
+                    .props("flat no-caps align=left")
+                    .classes("result-item"),
+                    ui.column().classes("w-full gap-2"),
+                ):
+                    with ui.row().classes("w-full items-center justify-between gap-2"):
+                        ui.label(KINDS.get(item["memory_kind"], item["memory_kind"])).classes("kind-label")
+                        if "score" in item:
+                            ui.label(f"相似度 {item['score']:.3f}").classes("result-time")
+                        else:
+                            ui.label(str(item.get("updated_at", "")).replace("T", " ")[:16]).classes(
+                                "result-time"
+                            )
+                    ui.label(item.get("title") or item["id"]).classes("result-title")
+                    ui.label(item.get("short_summary") or "").classes("result-summary")
+                    tags = item.get("tags", [])
+                    if tags:
+                        ui.label(" · ".join(tags[:4])).classes("result-tags")
 
-    def show_empty_detail(self):
+    def show_empty_detail(self) -> None:
+        """Render the empty-selection placeholder in the right detail pane."""
         self.inspector.clear()
-        with self.inspector:
-            with ui.column().classes("detail-placeholder"):
-                ui.icon("article", size="36px")
-                ui.label("选择一条记忆").classes("placeholder-title")
-                ui.label("在这里查看会话原文与摘要详情。").classes("empty-copy")
+        with self.inspector, ui.column().classes("detail-placeholder"):
+            ui.icon("article", size="36px")
+            ui.label("选择一条记忆").classes("placeholder-title")
+            ui.label("在这里查看会话原文与摘要详情。").classes("empty-copy")
 
-    async def open_record(self, item, full=False):
+    async def open_record(self, item: dict[str, Any], full: bool = False) -> None:
+        """Fetch and render record details while preventing out-of-order updates."""
         self.detail_generation += 1
         generation = self.detail_generation
         self.inspector.classes(add="detail-loading")
         self.inspector.props("aria-busy=true")
         try:
-            response = await self.api.detail(item["id"], full=full, message_ids=item.get("matched_message_ids"))
+            response = await self.api.detail(
+                str(item["id"]), full=full, message_ids=item.get("matched_message_ids")
+            )
             if generation != self.detail_generation:
                 return
             self.selected = item
@@ -224,15 +287,20 @@ class Workspace:
                 self.inspector.classes(remove="detail-loading")
                 self.inspector.props("aria-busy=false")
 
-    def draw_detail(self):
+    def draw_detail(self) -> None:
+        """Render full metadata, dialogue view, and actions for ``self.detail``."""
         self.inspector.clear()
         record = self.detail
+        if record is None:
+            return
         with self.inspector:
             with ui.row().classes("detail-topline w-full items-center justify-between"):
                 ui.label(KINDS[record["memory_kind"]]).classes("kind-label")
                 with ui.row().classes("gap-1"):
                     ui.button("编辑", icon="edit", on_click=self.edit_record).props("flat dense no-caps")
-                    ui.button(icon="delete_outline", on_click=self.delete_record).props('flat round dense aria-label="删除记忆"').tooltip("删除记忆")
+                    ui.button(icon="delete_outline", on_click=self.delete_record).props(
+                        'flat round dense aria-label="删除记忆"'
+                    ).tooltip("删除记忆")
             ui.label(record["title"]).classes("detail-title")
             ui.label(record["id"]).classes("record-id")
             ui.label("更新于 " + str(record.get("updated_at", "")).replace("T", " ")).classes("detail-time")
@@ -249,26 +317,33 @@ class Workspace:
                 if record.get("reference_doc_path"):
                     ui.label(record["reference_doc_path"]).classes("source-path")
 
-    def draw_messages(self, raw):
+    def draw_messages(self, raw: str | dict[str, Any]) -> None:
+        """Render either legacy raw text or paginated structured conversation messages."""
         if isinstance(raw, str):
             ui.label("历史会话原文").classes("section-label")
             ui.label(raw).classes("raw-text")
             return
+        selected = self.selected
         context = raw.get("context")
         if context:
             with ui.row().classes("context-bar w-full items-center justify-between"):
                 ui.label("末尾预览" if context.get("mode") == "tail_preview" else "命中消息上下文")
-                ui.button("查看全文", on_click=partial(self.open_record, self.selected, True)).props("flat dense no-caps")
+                if selected is not None:
+                    ui.button("查看全文", on_click=partial(self.open_record, selected, True)).props(
+                        "flat dense no-caps"
+                    )
             if context.get("unresolved_message_ids"):
                 ui.label("部分消息定位已失效，请查看全文核实。").classes("status-banner")
         messages = raw.get("messages", [])
-        hits = set(self.selected.get("matched_message_ids", []))
+        hits = set(selected.get("matched_message_ids", [])) if selected is not None else set()
         start = self.message_page * 40
-        for message in messages[start:start + 40]:
+        for message in messages[start : start + 40]:
             if message.get("type") == "omission":
                 ui.label("此处省略部分消息").classes("omission")
                 continue
-            with ui.column().classes("message-block message-hit" if message.get("message_id") in hits else "message-block"):
+            with ui.column().classes(
+                "message-block message-hit" if message.get("message_id") in hits else "message-block"
+            ):
                 with ui.row().classes("w-full items-center justify-between"):
                     ui.label("用户" if message.get("role") == "user" else "助手").classes("message-role")
                     ui.label(message.get("message_id", "")).classes("message-id")
@@ -277,15 +352,21 @@ class Workspace:
                 ui.markdown(message.get("content", ""), sanitize=True).classes("record-markdown")
         if len(messages) > 40:
             with ui.row().classes("pagination items-center"):
-                ui.button("前一段", on_click=partial(self.message_segment, -1)).props("flat dense no-caps").set_enabled(self.message_page > 0)
+                ui.button("前一段", on_click=partial(self.message_segment, -1)).props(
+                    "flat dense no-caps"
+                ).set_enabled(self.message_page > 0)
                 ui.label(f"{start + 1}–{min(start + 40, len(messages))} / {len(messages)} 条")
-                ui.button("后一段", on_click=partial(self.message_segment, 1)).props("flat dense no-caps").set_enabled(start + 40 < len(messages))
+                ui.button("后一段", on_click=partial(self.message_segment, 1)).props(
+                    "flat dense no-caps"
+                ).set_enabled(start + 40 < len(messages))
 
-    def message_segment(self, delta):
+    def message_segment(self, delta: int) -> None:
+        """Page through message blocks in steps of 40."""
         self.message_page += delta
         self.draw_detail()
 
-    async def create_record(self, kind="conversation"):
+    async def create_record(self, kind: str = "conversation") -> None:
+        """Open the modal editor initialized with an empty memory record."""
         record = {
             "memory_kind": kind,
             "title": "",
@@ -295,15 +376,21 @@ class Workspace:
         }
         Editor(self, record).open()
 
-    async def edit_record(self):
+    async def edit_record(self) -> None:
+        """Load full dialogue details and open the modal editor for the selected record."""
+        if self.detail is None:
+            return
         try:
-            response = await self.api.detail(self.detail["id"], full=True)
+            response = await self.api.detail(str(self.detail["id"]), full=True)
             Editor(self, response["record"], response["record_hash"]).open()
         except ApiError as error:
             ui.notify(str(error), type="negative")
 
-    def delete_record(self):
+    def delete_record(self) -> None:
+        """Show confirmation dialog and delete the active memory record."""
         record = self.detail
+        if record is None:
+            return
         with ui.dialog().props("persistent") as dialog, ui.card().classes("delete-dialog"):
             ui.label("删除记忆").classes("editor-title")
             ui.label(record["title"])
@@ -312,7 +399,8 @@ class Workspace:
             error_label = ui.label("").classes("form-error")
             with ui.row().classes("justify-end w-full"):
                 cancel = ui.button("取消", on_click=dialog.close).props("flat no-caps")
-                async def confirm():
+
+                async def confirm() -> None:
                     confirm_button.disable()
                     cancel.disable()
                     try:
@@ -328,24 +416,34 @@ class Workspace:
                         if not confirm_button.is_deleted:
                             confirm_button.enable()
                             cancel.enable()
-                confirm_button = ui.button("确认删除", on_click=confirm).props("unelevated no-caps").classes("delete-action")
+
+                confirm_button = (
+                    ui.button("确认删除", on_click=confirm)
+                    .props("unelevated no-caps")
+                    .classes("delete-action")
+                )
         dialog.open()
 
 
 class Editor:
-    def __init__(self, workspace, record, fingerprint=None):
+    """Modal dialog editor for creating or patching a single memory record."""
+
+    def __init__(self, workspace: Workspace, record: dict[str, Any], fingerprint: str | None = None) -> None:
         self.workspace = workspace
         self.record = copy.deepcopy(record)
         self.original = copy.deepcopy(record)
         self.fingerprint = fingerprint
-        self.kind = record["memory_kind"]
-        self.controls = {}
+        self.kind = str(record["memory_kind"])
+        self.controls: dict[str, Any] = {}
         self.message_page = 0
 
-    def open(self):
+    def open(self) -> None:
+        """Render editor controls and open the persistent dialog."""
         with ui.dialog().props("persistent") as self.dialog, ui.card().classes("editor-dialog"):
             ui.label(("编辑" if self.fingerprint else "新增") + KINDS[self.kind]).classes("editor-title")
-            self.controls["title"] = ui.input("标题", value=self.record.get("title", "")).props("outlined").classes("w-full")
+            self.controls["title"] = (
+                ui.input("标题", value=self.record.get("title", "")).props("outlined").classes("w-full")
+            )
             self.text_field("short_summary", "简短摘要")
             raw = self.record.get("raw_dialogue")
             if isinstance(raw, dict):
@@ -356,60 +454,94 @@ class Editor:
             else:
                 ui.label("历史会话原文").classes("section-label")
                 ui.label(raw or "").classes("raw-text")
-            self.controls["tags"] = ui.textarea("标签，每行一个", value="\n".join(self.record.get("tags", []))).props("outlined autogrow").classes("w-full")
-            self.controls["source_paths"] = ui.textarea("来源路径，每行一个", value="\n".join(self.record.get("source_paths", []))).props("outlined autogrow").classes("w-full")
-            self.controls["reference_doc_path"] = ui.input("参考文档路径", value=self.record.get("reference_doc_path", "")).props("outlined").classes("w-full")
+            self.controls["tags"] = (
+                ui.textarea("标签，每行一个", value="\n".join(self.record.get("tags", [])))
+                .props("outlined autogrow")
+                .classes("w-full")
+            )
+            self.controls["source_paths"] = (
+                ui.textarea("来源路径，每行一个", value="\n".join(self.record.get("source_paths", [])))
+                .props("outlined autogrow")
+                .classes("w-full")
+            )
+            self.controls["reference_doc_path"] = (
+                ui.input("参考文档路径", value=self.record.get("reference_doc_path", ""))
+                .props("outlined")
+                .classes("w-full")
+            )
             self.error = ui.label("").classes("form-error")
-            self.latest = ui.link("在新标签页查看最新记录", "/?record=" + quote(self.record.get("id", "")), new_tab=True)
+            self.latest = ui.link(
+                "在新标签页查看最新记录", "/?record=" + quote(self.record.get("id", "")), new_tab=True
+            )
             self.latest.set_visibility(False)
             with ui.row().classes("editor-actions w-full justify-end"):
                 self.cancel = ui.button("取消", on_click=self.dialog.close).props("flat no-caps")
                 self.save = ui.button("保存", icon="check", on_click=self.submit).props("unelevated no-caps")
         self.dialog.open()
 
-    def text_field(self, name, label):
-        self.controls[name] = ui.textarea(label, value=self.record.get(name, "")).props("outlined autogrow").classes("w-full")
+    def text_field(self, name: str, label: str) -> None:
+        """Create an autogrow textarea bound to a top-level record field."""
+        self.controls[name] = (
+            ui.textarea(label, value=self.record.get(name, "")).props("outlined autogrow").classes("w-full")
+        )
 
-    def render_messages(self):
+    def render_messages(self) -> None:
+        """Render a 10-item page of editable structured dialogue messages."""
         messages = self.record["raw_dialogue"]["messages"]
         self.message_page = min(self.message_page, max(0, (len(messages) - 1) // 10))
         self.message_list.clear()
         start = self.message_page * 10
         with self.message_list:
-            for index, message in enumerate(messages[start:start + 10], start):
+            for index, message in enumerate(messages[start : start + 10], start):
                 with ui.column().classes("message-editor w-full"):
                     with ui.row().classes("w-full items-center justify-between"):
                         ui.label(message.get("message_id") or "新消息").classes("message-id")
-                        ui.button(icon="delete_outline", on_click=partial(self.remove_message, index)).props('flat round dense aria-label="删除此消息"').tooltip("删除此消息")
-                    ui.select({"user": "用户", "assistant": "助手"}, value=message.get("role", "user"), label="角色").bind_value(message, "role").props("outlined dense").classes("w-full")
-                    ui.textarea("消息正文", value=message.get("content", "")).bind_value(message, "content").props("outlined autogrow").classes("w-full")
+                        ui.button(icon="delete_outline", on_click=partial(self.remove_message, index)).props(
+                            'flat round dense aria-label="删除此消息"'
+                        ).tooltip("删除此消息")
+                    ui.select(
+                        {"user": "用户", "assistant": "助手"}, value=message.get("role", "user"), label="角色"
+                    ).bind_value(message, "role").props("outlined dense").classes("w-full")
+                    ui.textarea("消息正文", value=message.get("content", "")).bind_value(
+                        message, "content"
+                    ).props("outlined autogrow").classes("w-full")
                     if message.get("timestamp"):
                         ui.label(str(message["timestamp"])).classes("message-id")
             with ui.row().classes("items-center"):
-                ui.button("前一组", on_click=partial(self.move_messages, -1)).props("flat dense no-caps").set_enabled(self.message_page > 0)
-                ui.label(f"{start + 1 if messages else 0}–{min(start + 10, len(messages))} / {len(messages)} 条")
-                ui.button("后一组", on_click=partial(self.move_messages, 1)).props("flat dense no-caps").set_enabled(start + 10 < len(messages))
+                ui.button("前一组", on_click=partial(self.move_messages, -1)).props(
+                    "flat dense no-caps"
+                ).set_enabled(self.message_page > 0)
+                ui.label(
+                    f"{start + 1 if messages else 0}–{min(start + 10, len(messages))} / {len(messages)} 条"
+                )
+                ui.button("后一组", on_click=partial(self.move_messages, 1)).props(
+                    "flat dense no-caps"
+                ).set_enabled(start + 10 < len(messages))
 
-    def move_messages(self, delta):
+    def move_messages(self, delta: int) -> None:
+        """Navigate across 10-message pages within the editor."""
         self.message_page += delta
         self.render_messages()
 
-    def add_message(self):
+    def add_message(self) -> None:
+        """Append a new blank user message and jump to its page."""
         messages = self.record["raw_dialogue"]["messages"]
         messages.append({"role": "user", "content": ""})
         self.message_page = (len(messages) - 1) // 10
         self.render_messages()
 
-    def remove_message(self, index):
+    def remove_message(self, index: int) -> None:
+        """Remove a message by index and re-render the message editor."""
         self.record["raw_dialogue"]["messages"].pop(index)
         self.render_messages()
 
-    async def submit(self):
+    async def submit(self) -> None:
+        """Persist new or edited record fields and refresh workspace views."""
         self.save.disable()
         self.cancel.disable()
         self.error.set_text("")
         try:
-            values = {name: control.value or "" for name, control in self.controls.items()}
+            values: dict[str, Any] = {name: control.value or "" for name, control in self.controls.items()}
             for name in ("tags", "source_paths"):
                 values[name] = [line.strip() for line in values[name].splitlines() if line.strip()]
             if isinstance(self.record.get("raw_dialogue"), dict):
@@ -420,14 +552,18 @@ class Editor:
                 if not changes:
                     self.dialog.close()
                     return
-                result = await self.workspace.api.call("update", {"id": self.record["id"], "changes": changes,
-                                                                "expected_record_hash": self.fingerprint})
+                result = await self.workspace.api.call(
+                    "update",
+                    {"id": self.record["id"], "changes": changes, "expected_record_hash": self.fingerprint},
+                )
             else:
                 result = await self.workspace.api.call(CREATE_TOOLS[self.kind], values)
             self.dialog.close()
             ui.notify("已保存", type="positive")
             await self.workspace.refresh()
-            await self.workspace.open_record({"id": result.get("id", self.record.get("id"))})
+            target_id = result.get("id") or self.record.get("id")
+            if target_id:
+                await self.workspace.open_record({"id": target_id})
             await self.workspace.refresh_status()
         except ApiError as error:
             self.error.set_text(str(error))
@@ -441,16 +577,27 @@ class Editor:
 
 
 @app.get("/health")
-def health():
+def health() -> dict[str, str]:
+    """Return frontend health probe response."""
     return {"status": "ok", "service": "memory-rag-frontend"}
 
 
 @ui.page("/")
-def workspace_page(record: str | None = None):
+def workspace_page(record: str | None = None) -> None:
+    """Mount the main memory workspace NiceGUI page."""
     ui.colors(primary="#2859c5")
     Workspace(record).mount()
 
 
-def start(host="127.0.0.1", port=18762, show=False):
-    ui.run(host=host, port=port, title="长期记忆", language="zh-CN", reload=False, show=show,
-           dark=False, fastapi_docs=False)
+def start(host: str = "127.0.0.1", port: int = 18762, show: bool = False) -> None:
+    """Run the NiceGUI server for the frontend web application."""
+    ui.run(
+        host=host,
+        port=port,
+        title="长期记忆",
+        language="zh-CN",
+        reload=False,
+        show=show,
+        dark=False,
+        fastapi_docs=False,
+    )
