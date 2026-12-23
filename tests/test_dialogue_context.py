@@ -377,7 +377,9 @@ class DialogueDetailIntegrationTests(unittest.TestCase):
         self.assertEqual(full["records"][0]["raw_dialogue"], self.raw)
 
     def test_mcp_schema_has_optional_anchor_map_and_full_switch(self) -> None:
-        tools = json.loads((Path(server.__file__).parent / "mcp/tools.json").read_text(encoding="utf-8"))
+        tools = json.loads(
+            (Path(__file__).resolve().parents[1] / "mcp/tools.json").read_text(encoding="utf-8")
+        )
         detail_tool = next(tool for tool in tools if tool["name"] == "get_details_by_ids")
         schema = detail_tool["inputSchema"]
         self.assertEqual(schema["required"], ["ids"])

@@ -1,5 +1,3 @@
-"""Browser workspace. Persistent data is accessed exclusively through HTTP."""
-
 import copy
 from functools import partial
 from pathlib import Path
@@ -16,8 +14,6 @@ CREATE_TOOLS = {"conversation": "save_conversation"}
 
 
 class Workspace:
-    """Interactive NiceGUI workspace managing memory search, browsing, and editing."""
-
     def __init__(self, record_id: str | None = None) -> None:
         self.api = MemoryClient()
         self.initial_record = record_id
@@ -32,7 +28,6 @@ class Workspace:
         self.nav_buttons: dict[str, Any] = {}
 
     def mount(self) -> None:
-        """Build the workspace UI layout and start lifecycle timers."""
         ui.add_css(Path(__file__).with_name("styles.css").read_text(encoding="utf-8"))
         with ui.element("div").classes("memory-shell"):
             with ui.element("aside").classes("memory-nav"):
@@ -108,24 +103,20 @@ class Workspace:
         self.update_navigation()
 
     async def close(self) -> None:
-        """Stop background status polling and close the HTTP client."""
         self.poller.deactivate()
         await self.api.close()
 
     async def initialize(self) -> None:
-        """Load initial backend status, list items, and optionally open a deep-linked record."""
         await self.refresh_status()
         await self.refresh()
         if self.initial_record:
             await self.open_record({"id": self.initial_record})
 
     async def reconnect(self) -> None:
-        """Manually refresh both backend status and active list contents."""
         await self.refresh_status()
         await self.refresh()
 
     async def refresh_status(self) -> None:
-        """Poll backend status and update connection badge, banner, and rebuild polling."""
         if self.status_busy:
             return
         self.status_busy = True
@@ -147,7 +138,6 @@ class Workspace:
             self.status_busy = False
 
     def update_navigation(self) -> None:
-        """Synchronize sidebar active states, headers, and search controls with ``self.view``."""
         for key, button in self.nav_buttons.items():
             button.classes(
                 add="nav-active" if key == self.view else "", remove="nav-active" if key != self.view else ""
@@ -165,7 +155,6 @@ class Workspace:
         self.search_options.set_visibility(self.view == "search")
 
     async def switch_view(self, view: str) -> None:
-        """Switch workspace tab, clear selection, and reload the visible list."""
         self.view = view
         self.page = 1
         self.query.set_value("")
@@ -176,12 +165,10 @@ class Workspace:
         await self.refresh()
 
     async def change_page(self, delta: int) -> None:
-        """Advance or rewind the paginated memory list."""
         self.page = max(1, self.page + delta)
         await self.refresh(reset_page=False)
 
     async def refresh(self, reset_page: bool = True) -> None:
-        """Execute semantic search or paginated listing while discarding stale in-flight responses."""
         if reset_page:
             self.page = 1
         self.load_generation += 1
@@ -227,7 +214,6 @@ class Workspace:
                 self.search_button.enable()
 
     def draw_results(self, items: list[dict[str, Any]]) -> None:
-        """Render the search or listing result cards inside the left list pane."""
         self.results.clear()
         with self.results:
             if not items:
@@ -257,7 +243,6 @@ class Workspace:
                         ui.label(" · ".join(tags[:4])).classes("result-tags")
 
     def show_empty_detail(self) -> None:
-        """Render the empty-selection placeholder in the right detail pane."""
         self.inspector.clear()
         with self.inspector, ui.column().classes("detail-placeholder"):
             ui.icon("article", size="36px")
@@ -265,7 +250,6 @@ class Workspace:
             ui.label("在这里查看会话原文与摘要详情。").classes("empty-copy")
 
     async def open_record(self, item: dict[str, Any], full: bool = False) -> None:
-        """Fetch and render record details while preventing out-of-order updates."""
         self.detail_generation += 1
         generation = self.detail_generation
         self.inspector.classes(add="detail-loading")
@@ -288,7 +272,6 @@ class Workspace:
                 self.inspector.props("aria-busy=false")
 
     def draw_detail(self) -> None:
-        """Render full metadata, dialogue view, and actions for ``self.detail``."""
         self.inspector.clear()
         record = self.detail
         if record is None:
@@ -318,7 +301,6 @@ class Workspace:
                     ui.label(record["reference_doc_path"]).classes("source-path")
 
     def draw_messages(self, raw: str | dict[str, Any]) -> None:
-        """Render either legacy raw text or paginated structured conversation messages."""
         if isinstance(raw, str):
             ui.label("历史会话原文").classes("section-label")
             ui.label(raw).classes("raw-text")
@@ -361,12 +343,10 @@ class Workspace:
                 ).set_enabled(start + 40 < len(messages))
 
     def message_segment(self, delta: int) -> None:
-        """Page through message blocks in steps of 40."""
         self.message_page += delta
         self.draw_detail()
 
     async def create_record(self, kind: str = "conversation") -> None:
-        """Open the modal editor initialized with an empty memory record."""
         record = {
             "memory_kind": kind,
             "title": "",
@@ -377,7 +357,6 @@ class Workspace:
         Editor(self, record).open()
 
     async def edit_record(self) -> None:
-        """Load full dialogue details and open the modal editor for the selected record."""
         if self.detail is None:
             return
         try:
@@ -387,7 +366,6 @@ class Workspace:
             ui.notify(str(error), type="negative")
 
     def delete_record(self) -> None:
-        """Show confirmation dialog and delete the active memory record."""
         record = self.detail
         if record is None:
             return
@@ -426,8 +404,6 @@ class Workspace:
 
 
 class Editor:
-    """Modal dialog editor for creating or patching a single memory record."""
-
     def __init__(self, workspace: Workspace, record: dict[str, Any], fingerprint: str | None = None) -> None:
         self.workspace = workspace
         self.record = copy.deepcopy(record)
@@ -438,7 +414,6 @@ class Editor:
         self.message_page = 0
 
     def open(self) -> None:
-        """Render editor controls and open the persistent dialog."""
         with ui.dialog().props("persistent") as self.dialog, ui.card().classes("editor-dialog"):
             ui.label(("编辑" if self.fingerprint else "新增") + KINDS[self.kind]).classes("editor-title")
             self.controls["title"] = (
@@ -480,13 +455,11 @@ class Editor:
         self.dialog.open()
 
     def text_field(self, name: str, label: str) -> None:
-        """Create an autogrow textarea bound to a top-level record field."""
         self.controls[name] = (
             ui.textarea(label, value=self.record.get(name, "")).props("outlined autogrow").classes("w-full")
         )
 
     def render_messages(self) -> None:
-        """Render a 10-item page of editable structured dialogue messages."""
         messages = self.record["raw_dialogue"]["messages"]
         self.message_page = min(self.message_page, max(0, (len(messages) - 1) // 10))
         self.message_list.clear()
@@ -519,24 +492,20 @@ class Editor:
                 ).set_enabled(start + 10 < len(messages))
 
     def move_messages(self, delta: int) -> None:
-        """Navigate across 10-message pages within the editor."""
         self.message_page += delta
         self.render_messages()
 
     def add_message(self) -> None:
-        """Append a new blank user message and jump to its page."""
         messages = self.record["raw_dialogue"]["messages"]
         messages.append({"role": "user", "content": ""})
         self.message_page = (len(messages) - 1) // 10
         self.render_messages()
 
     def remove_message(self, index: int) -> None:
-        """Remove a message by index and re-render the message editor."""
         self.record["raw_dialogue"]["messages"].pop(index)
         self.render_messages()
 
     async def submit(self) -> None:
-        """Persist new or edited record fields and refresh workspace views."""
         self.save.disable()
         self.cancel.disable()
         self.error.set_text("")
@@ -547,7 +516,6 @@ class Editor:
             if isinstance(self.record.get("raw_dialogue"), dict):
                 values["raw_dialogue"] = copy.deepcopy(self.record["raw_dialogue"])
             if self.fingerprint:
-                # Send only fields the person actually changed; keep every other field intact.
                 changes = {key: value for key, value in values.items() if value != self.original.get(key)}
                 if not changes:
                     self.dialog.close()
@@ -578,19 +546,16 @@ class Editor:
 
 @app.get("/health")
 def health() -> dict[str, str]:
-    """Return frontend health probe response."""
     return {"status": "ok", "service": "memory-rag-frontend"}
 
 
 @ui.page("/")
 def workspace_page(record: str | None = None) -> None:
-    """Mount the main memory workspace NiceGUI page."""
     ui.colors(primary="#2859c5")
     Workspace(record).mount()
 
 
 def start(host: str = "127.0.0.1", port: int = 18762, show: bool = False) -> None:
-    """Run the NiceGUI server for the frontend web application."""
     ui.run(
         host=host,
         port=port,

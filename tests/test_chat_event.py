@@ -185,7 +185,9 @@ class ChatEventTests(unittest.TestCase):
         parameter_names = list(inspect.signature(server.save_conversation).parameters)
         self.assertEqual(parameter_names[:3], ["title", "short_summary", "raw_dialogue"])
         self.assertNotIn("detailed_summary", parameter_names)
-        tools = json.loads((Path(server.__file__).parent / "mcp/tools.json").read_text(encoding="utf-8"))
+        tools = json.loads(
+            (Path(__file__).resolve().parents[1] / "mcp/tools.json").read_text(encoding="utf-8")
+        )
         schema = next(tool["inputSchema"] for tool in tools if tool["name"] == "save_conversation")
         self.assertEqual(list(schema["properties"])[:3], ["title", "short_summary", "raw_dialogue"])
         self.assertNotIn("detailed_summary", schema["properties"])
@@ -463,7 +465,6 @@ class ChatEventTests(unittest.TestCase):
                 tokenizer,
                 str(model_dir),
             )
-        # 12 model tokens - 2 special tokens - 6 role-prefix tokens = 4 content tokens.
         self.assertEqual(chunks, ["abcd", "efgh", "ij"])
 
         source_entry = {

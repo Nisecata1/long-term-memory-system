@@ -1,5 +1,3 @@
-"""HTTP entry point tests with private real MongoDB and deterministic vectors."""
-
 import copy
 import json
 import threading
@@ -320,7 +318,7 @@ class HTTPAPITests(unittest.TestCase):
         schema = self.client.get("/openapi.json").json()
         self.assertIn("/api/v1/memories/{record_id}", schema["paths"])
         definitions = json.loads(
-            (Path(service.__file__).parent / "mcp/tools.json").read_text(encoding="utf-8")
+            (Path(__file__).resolve().parents[1] / "mcp/tools.json").read_text(encoding="utf-8")
         )
         self.assertEqual(len(definitions), 5)
         for definition in definitions:

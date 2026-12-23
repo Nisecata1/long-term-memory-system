@@ -1,5 +1,3 @@
-"""Real authenticated MongoDB and MCP tests for the managed write boundary."""
-
 import asyncio
 import contextlib
 import json
@@ -66,7 +64,15 @@ class ManagedBoundaryTests(unittest.TestCase):
             path = directory / "settings.yaml"
             path.write_text(yaml.safe_dump(config, allow_unicode=True), encoding="utf8")
             loaded = load_config(path)
-            environment = {**os.environ, "MEMORY_RAG_CONFIG": str(path), "PYTHONIOENCODING": "utf-8"}
+            pythonpath = os.pathsep.join(
+                item for item in (str(root / "src"), str(root), os.environ.get("PYTHONPATH", "")) if item
+            )
+            environment = {
+                **os.environ,
+                "MEMORY_RAG_CONFIG": str(path),
+                "PYTHONIOENCODING": "utf-8",
+                "PYTHONPATH": pythonpath,
+            }
             params = StdioServerParameters(
                 command=sys.executable,
                 args=["-u", str(root / "mcp/server.py")],
@@ -177,7 +183,6 @@ class ManagedBoundaryTests(unittest.TestCase):
                         index.write_bytes(original)
                         healthy = await client.call_tool("search", {"query": "权限测试"})
                         self.assertFalse(healthy.isError, healthy.content)
-                        # Simulate a crash after a database commit, before index completion.
                         app_security.activate_managed_runtime(config)
                         with MongoClient(uri, **app_security.mongo_client_options(config, "admin")) as admin:
                             nonlocal mongo_pid
@@ -192,7 +197,7 @@ class ManagedBoundaryTests(unittest.TestCase):
                 asyncio.run(exercise())
                 self.stop_app(loaded, port)
                 repair = subprocess.run(
-                    [sys.executable, str(root / "application.py"), "repair-index", "--config", str(path)],
+                    [sys.executable, str(root / "src/application.py"), "repair-index", "--config", str(path)],
                     env=environment,
                     capture_output=True,
                     text=True,
@@ -201,7 +206,7 @@ class ManagedBoundaryTests(unittest.TestCase):
                 )
                 self.assertEqual(repair.returncode, 0, repair.stdout + "\n" + repair.stderr)
                 verified = subprocess.run(
-                    [sys.executable, str(root / "application.py"), "verify", "--config", str(path)],
+                    [sys.executable, str(root / "src/application.py"), "verify", "--config", str(path)],
                     env=environment,
                     capture_output=True,
                     text=True,

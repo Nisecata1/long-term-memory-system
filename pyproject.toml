@@ -7,6 +7,7 @@ requires-python = ">=3.10"
 target-version = "py310"
 line-length = 110
 extend-exclude = ["benchmark", "docs", ".venv", "__pycache__"]
+src = ["src", "."]
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP", "B", "SIM"]
@@ -50,8 +51,10 @@ line-ending = "lf"
 
 [tool.mypy]
 python_version = "3.10"
+mypy_path = "src"
+explicit_package_bases = true
 ignore_missing_imports = true
 check_untyped_defs = true
 disallow_untyped_defs = true
 warn_unused_ignores = true
-exclude = ["^benchmark/", "^tests/", "^models/", "^assets/", "^wal/"]
+exclude = ["^benchmark/", "^tests/", "^models/", "^docs/", "^wal/"]

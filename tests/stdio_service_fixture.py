@@ -1,5 +1,3 @@
-"""In-process MCP fixture for legacy isolated SQLite concurrency regressions."""
-
 import json
 from pathlib import Path
 

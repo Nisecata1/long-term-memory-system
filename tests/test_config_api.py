@@ -1,5 +1,3 @@
-"""Exercise configuration endpoints on a temporary YAML, private MongoDB and real index files."""
-
 import shutil
 import unittest
 from concurrent.futures import ThreadPoolExecutor

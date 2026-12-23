@@ -1,5 +1,3 @@
-"""Run with the frontend environment: python -m frontend."""
-
 import argparse
 import os
 import socket
@@ -16,21 +14,18 @@ FRONTEND_SERVICE_ID = "memory-rag-frontend"
 
 
 def _browser_host(host: str) -> str:
-    """Resolve wildcard bind addresses into a browser-connectable loopback host."""
     if host in ("0.0.0.0", "::", ""):
         return "127.0.0.1"
     return host
 
 
 def _build_url(host: str, port: int) -> str:
-    """Format an HTTP URL supporting both IPv4/hostnames and IPv6 literals."""
     if ":" in host and not host.startswith("["):
         return f"http://[{host}]:{port}"
     return f"http://{host}:{port}"
 
 
 def _is_port_open(host: str, port: int) -> bool:
-    """Return True if a TCP service is already listening on the target host and port."""
     try:
         with socket.create_connection((host, port), timeout=0.15):
             return True
@@ -39,7 +34,6 @@ def _is_port_open(host: str, port: int) -> bool:
 
 
 def _is_frontend_running(frontend_url: str) -> bool:
-    """Probe the frontend health endpoint to verify the active service identity."""
     try:
         response = httpx.get(f"{frontend_url}/health", trust_env=False, timeout=1.0)
     except httpx.HTTPError:
@@ -54,7 +48,6 @@ def _is_frontend_running(frontend_url: str) -> bool:
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    """CLI entrypoint for launching or focusing the NiceGUI memory frontend."""
     parser = argparse.ArgumentParser(description="长期记忆网页客户端")
     parser.add_argument("--backend-url", default=os.environ.get("MEMORY_API_URL"))
     parser.add_argument("--host", default="127.0.0.1")

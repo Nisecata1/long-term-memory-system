@@ -1,5 +1,3 @@
-"""HTTP-only client shared by the webpage and the MCP adapter."""
-
 from __future__ import annotations
 
 import os
@@ -13,8 +11,6 @@ DEFAULT_API_URL = "http://127.0.0.1:18761"
 
 
 class ApiError(Exception):
-    """Typed HTTP or transport failure raised by :class:`MemoryClient`."""
-
     def __init__(
         self,
         message: str,
@@ -30,7 +26,6 @@ class ApiError(Exception):
 
 
 def api_url(value: str | None = None) -> str:
-    """Validate and normalize the backend HTTP base URL."""
     value = (value or os.environ.get("MEMORY_API_URL") or DEFAULT_API_URL).strip().rstrip("/")
     parsed = urlsplit(value)
     if (
@@ -46,8 +41,6 @@ def api_url(value: str | None = None) -> str:
 
 
 class MemoryClient:
-    """Async HTTP client wrapping all backend REST and RPC endpoints."""
-
     def __init__(self, url: str | None = None) -> None:
         self.url = api_url(url)
         self.http = httpx.AsyncClient(
@@ -61,7 +54,6 @@ class MemoryClient:
         await self.close()
 
     async def close(self) -> None:
-        """Close the underlying asynchronous HTTP transport."""
         await self.http.aclose()
 
     async def request(
@@ -72,7 +64,6 @@ class MemoryClient:
         body: dict[str, Any] | None = None,
         params: Any = None,
     ) -> dict[str, Any]:
-        """Issue an HTTP JSON request and map protocol errors into :class:`ApiError`."""
         try:
             response = await self.http.request(method, path.lstrip("/"), json=body, params=params)
         except httpx.HTTPError as error:
@@ -98,11 +89,9 @@ class MemoryClient:
         return value
 
     async def status(self) -> dict[str, Any]:
-        """Fetch service health, active counts, and index rebuild state."""
         return await self.request("GET", "api/v1/status")
 
     async def listing(self, **filters: Any) -> dict[str, Any]:
-        """List stored memory summaries using backend pagination and filters."""
         return await self.request(
             "GET", "api/v1/memories", params={k: v for k, v in filters.items() if v is not None}
         )
@@ -114,13 +103,11 @@ class MemoryClient:
         full: bool = False,
         message_ids: Sequence[str] | None = None,
     ) -> dict[str, Any]:
-        """Retrieve a single memory record with optional contextual dialogue windows."""
         params: list[tuple[str, str]] = [("full_dialogue", str(full).lower())]
         params.extend(("message_ids", message_id) for message_id in message_ids or [])
         return await self.request("GET", "api/v1/memories/" + quote(record_id, safe=""), params=params)
 
     async def call(self, name: str, values: Mapping[str, Any]) -> dict[str, Any]:
-        """Execute a named logical memory operation against the backend REST API."""
         payload = dict(values)
         routes = {
             "search": "search",

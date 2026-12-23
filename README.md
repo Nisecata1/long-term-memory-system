@@ -14,7 +14,20 @@ flowchart LR
     P --> F[本地模型及 FAISS 向量文件]
 ```
 
-网页默认地址为 `http://127.0.0.1:18762`，业务后端默认地址为 `http://127.0.0.1:18761`。关闭网页或某个 Agent 的连接后，主程序继续运行。网页安装、操作和验收见 [frontend/README.md](frontend/README.md)，接口契约见 [http-api.md](docs/http-api.md)。
+网页默认地址为 `http://127.0.0.1:18762`，业务后端默认地址为 `http://127.0.0.1:18761`。关闭网页或某个 Agent 的连接后，主程序继续运行。网页安装、操作和验收见 [docs/guides/frontend.md](docs/guides/frontend.md)，接口契约见 [docs/api/http-api.md](docs/api/http-api.md)，完整文档目录见 [docs/README.md](docs/README.md)。
+
+## 目录结构（代码与文档分离）
+
+| 目录 / 文件 | 说明 |
+| --- | --- |
+| `src/` | 后端全部 Python 模块（入口 `src/application.py`、HTTP 层 `src/api_http.py`、业务层 `src/memory_service.py`、存储层 `src/mongo_store.py` / `src/memory_store.py` 等） |
+| `frontend/` | 独立 NiceGUI 网页客户端与共享 HTTP 客户端 `frontend/client.py` |
+| `mcp/` | stdio MCP 适配器 `mcp/server.py` 与工具契约 `mcp/tools.json` |
+| `tests/` | 隔离环境测试套件（入口 `tests/run.py`） |
+| `config/` | 运行配置 `config/settings.yaml` |
+| `docs/` | 全部架构文档、接口契约、使用指南、变更日志与可视化资源（索引见 [docs/README.md](docs/README.md)） |
+| `benchmark/` | 独立维护的历史评测基线与 benchmark 框架 |
+| `run.ps1` | 后端启动、状态查询与停止脚本（调用 `src/application.py`） |
 
 ## 启动
 
@@ -39,9 +52,9 @@ command = "C:\\path\\to\\long-term-memory-system\\.venv\\Scripts\\python.exe"
 args = ["-u", "C:\\path\\to\\long-term-memory-system\\mcp\\server.py"]
 ```
 
-`mcp/server.py` 将五个工具映射到 `/api/v1` 下的 HTTP JSON 路由，网页请求同一套接口。`/docs` 提供交互式文档，`/openapi.json` 提供机器可读契约，`/health` 及 `/shutdown` 供生命周期命令使用。`application.py` 负责应用启动，`api_http.py` 负责 HTTP 接口，`memory_service.py` 提供普通业务函数，`mongo_store.py` 与 `memory_store.py` 实现存储。详细调用顺序见 [client-boundary.md](docs/client-boundary.md)，完整集合与字段说明见 [database-schema.md](docs/database-schema.md)。
+`mcp/server.py` 将五个工具映射到 `/api/v1` 下的 HTTP JSON 路由，网页请求同一套接口。`/docs` 提供交互式文档，`/openapi.json` 提供机器可读契约，`/health` 及 `/shutdown` 供生命周期命令使用。`src/application.py` 负责应用启动，`src/api_http.py` 负责 HTTP 接口，`src/memory_service.py` 提供普通业务函数，`src/mongo_store.py` 与 `src/memory_store.py` 实现存储。详细调用顺序见 [client-boundary.md](docs/architecture/client-boundary.md)，完整集合与字段说明见 [database-schema.md](docs/architecture/database-schema.md)，MCP 适配器说明见 [mcp-adapter.md](docs/guides/mcp-adapter.md)。
 
-前端和 MCP 可通过 `MEMORY_API_URL` 指定 HTTP 或 HTTPS 服务地址及部署前缀。显式配置地址时直接连接该服务；MCP 的默认本机模式会通过 `app_runtime.py` 检查或尝试启动主程序。
+前端和 MCP 可通过 `MEMORY_API_URL` 指定 HTTP 或 HTTPS 服务地址及部署前缀。显式配置地址时直接连接该服务；MCP 的默认本机模式会通过 `src/app_runtime.py` 检查或尝试启动主程序。
 
 ## 配置与文件
 
@@ -71,7 +84,7 @@ args = ["-u", "C:\\path\\to\\long-term-memory-system\\mcp\\server.py"]
 
 读取指定消息使用 `conversation_id + message_id` 的联合索引，读取前后消息使用 `conversation_id + seq` 的联合索引。完整会话可按 `seq` 排序还原原来的 `raw_dialogue`。来源 `session_id` 不是库内记录主键，历史同源多记录保留、不自动合并。
 
-内部检索切片放在 `field_records`，`memory_registry` 保存公开记忆的编号/类型/时间，`_schema` 保存存储和迁移状态。完整字段字典见 [database-schema.md](docs/database-schema.md)。MongoDB 单文档大小限制仍适用于单条消息；超过限制会拒绝整个事务，保留原记录。
+内部检索切片放在 `field_records`，`memory_registry` 保存公开记忆的编号/类型/时间，`_schema` 保存存储和迁移状态。完整字段字典见 [database-schema.md](docs/architecture/database-schema.md)。MongoDB 单文档大小限制仍适用于单条消息；超过限制会拒绝整个事务，保留原记录。
 
 ## MCP 工具
 
@@ -83,7 +96,7 @@ args = ["-u", "C:\\path\\to\\long-term-memory-system\\mcp\\server.py"]
 | `get_details_by_ids` | 读取详情、消息上下文或完整会话 |
 | `delete_by_ids` | 删除记忆及相关检索切片 |
 
-具体参数由 MCP 工具列表提供。搜索和详情的完整契约见 [retrieval-api.md](docs/retrieval-api.md)；存储、自由查询与迁移见 [storage-access.md](docs/storage-access.md)。
+具体参数由 MCP 工具列表提供。搜索和详情的完整契约见 [retrieval-api.md](docs/api/retrieval-api.md)；存储、自由查询与迁移见 [storage-access.md](docs/architecture/storage-access.md)。
 
 `get_details_by_ids` 默认返回上下文窗口，只有 `full_dialogue=true` 才返回完整聊天。更新会话前必须获取完整正文，保留旧消息、编号、顺序及元数据；带省略标记的窗口不能直接回写。
 
@@ -92,11 +105,11 @@ args = ["-u", "C:\\path\\to\\long-term-memory-system\\mcp\\server.py"]
 ## 迁移与恢复
 
 ```powershell
-python application.py migrate --config config/settings.yaml --source <旧SQLite文件>
-python application.py migrate --config config/settings.yaml --list-pending
-python application.py migrate --config config/settings.yaml --resume-pending
-python application.py migrate --config config/settings.yaml --resume <原批次目录>
-python application.py migrate --config config/settings.yaml --export-sqlite <独立目录\memory.db>
+python src/application.py migrate --config config/settings.yaml --source <旧SQLite文件>
+python src/application.py migrate --config config/settings.yaml --list-pending
+python src/application.py migrate --config config/settings.yaml --resume-pending
+python src/application.py migrate --config config/settings.yaml --resume <原批次目录>
+python src/application.py migrate --config config/settings.yaml --export-sqlite <独立目录\memory.db>
 ```
 
 新迁移要求空目标库。批次保存冻结的 SQLite 快照、原向量副本和哈希、转换 JSONL、进度及逐条核验结果，不重新生成原有向量。恢复使用原批次快照，查找所有日期，不只处理当天。未完成迁移的库不会启动正常服务。切换前停止旧版写入进程；旧 SQLite 和匹配向量作为独立备份保留。
@@ -113,19 +126,19 @@ python application.py migrate --config config/settings.yaml --export-sqlite <独
 
 `security.managed_writes_only` 与 `security.mongodb_auth` 在正式配置中同时启用。MongoDB 使用三个分离账号：运行程序的写账号、外部查询的只读账号、启动维护使用的管理账号。未登录和只读账号的数据库写操作由 MongoDB 拒绝。写账号凭据不放在配置或命令行，使用 Windows DPAPI 加密保存在本机私有目录。该目录不放进 OneDrive 或代码仓库。
 
-MCP 和网页都通过 HTTP 调用主程序业务入口，保存、更新和删除统一协调主记录、消息、切片和向量。普通外部脚本导入核心模块写入会被运行时检查拒绝；迁移、检查和修复使用 `application.py` 的维护命令。
+MCP 和网页都通过 HTTP 调用主程序业务入口，保存、更新和删除统一协调主记录、消息、切片和向量。普通外部脚本导入核心模块写入会被运行时检查拒绝；迁移、检查和修复使用 `src/application.py` 的维护命令。
 
 MongoDB 后端在修改业务数据前，将应用级预写日志写入配置项 `paths.wal_dir` 指定的目录。正式配置使用项目根目录的 `wal`。MongoDB 在业务事务内登记操作编号和数据版本。后端在同一次检查点中核验 NumPy 向量文件、FAISS 索引、行号映射和时间线。程序中断或电脑断电后，正常启动即可触发恢复。后端保留已提交的数据，重新发布或生成未完成的文件。恢复期间可以查看记录详情和 `/api/v1/status`，通过校验后恢复搜索和写入。程序会自行清理已完成操作的 WAL。
 
 需要手动检查、修复或重新生成检索切片时，先停止主程序，再执行对应命令。
 
 ```powershell
-python application.py verify --config config/settings.yaml
-python application.py repair-index --config config/settings.yaml
-python application.py refresh-timeline --config config/settings.yaml
-python application.py rebuild-fields --config config/settings.yaml
+python src/application.py verify --config config/settings.yaml
+python src/application.py repair-index --config config/settings.yaml
+python src/application.py refresh-timeline --config config/settings.yaml
+python src/application.py rebuild-fields --config config/settings.yaml
 ```
 
 `verify` 核对已登记的检查点。`repair-index` 读取数据库中现有的记录和切片，重新生成向量、行号映射及时间线。`refresh-timeline` 单独更新时间线。切片规则改变时使用 `rebuild-fields`，该命令在独立的 MongoDB 事务中重新生成切片并递增数据版本，然后重新生成派生文件。
 
-**文件权限边界：**目前主程序与 Agent 使用同一 Windows 账号。运行时检查、DPAPI 和文件哈希能限制普通调用并发现外部改动，不能阻止同账号程序故意绕过代码、解密凭据或任意写文件。要从操作系统层面限制向量文件的直接修改，需要让主程序和 MongoDB 使用独立服务账号，目录仅向该账号授予写权限，Agent/GUI 通过接口访问。这需要管理员安装服务，当前运行进程没有管理员权限，尚未配置此层隔离。详见 [写入边界设计](docs/write-boundary.md)。
+**文件权限边界：**目前主程序与 Agent 使用同一 Windows 账号。运行时检查、DPAPI 和文件哈希能限制普通调用并发现外部改动，不能阻止同账号程序故意绕过代码、解密凭据或任意写文件。要从操作系统层面限制向量文件的直接修改，需要让主程序和 MongoDB 使用独立服务账号，目录仅向该账号授予写权限，Agent/GUI 通过接口访问。这需要管理员安装服务，当前运行进程没有管理员权限，尚未配置此层隔离。详见 [写入边界设计](docs/architecture/write-boundary.md)。

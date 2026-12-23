@@ -1,5 +1,3 @@
-"""Crash a real writer at WAL boundaries. Use tests/run.py for a private MongoDB."""
-
 from __future__ import annotations
 
 import json
@@ -13,9 +11,10 @@ from pathlib import Path
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT))
+for path in (ROOT / "src", ROOT):
+    if str(path) not in sys.path:
+        sys.path.insert(0, str(path))
 if sys.argv[1:2] == ["--crash"]:
-    # Crash workers supply deterministic embeddings and do not need a GPU runtime.
     for optional_model_package in ("sentence_transformers", "transformers", "torch"):
         sys.modules[optional_model_package] = None
 import faiss  # noqa: E402
@@ -35,7 +34,6 @@ CRASH = 81
 
 
 def crash_writer(action, boundary, value):
-    # This entry point is only ever directed at a temporary test database.
     assert utils.PROJECT_CONFIG["mongodb"]["database"].startswith("memory_rag_test_")
     embedder = RecordingEmbedder()
     utils.get_embedder = service.get_embedder = lambda *args, **kwargs: embedder
@@ -219,7 +217,6 @@ class WriteAheadLogTests(unittest.TestCase):
         old_hash = file_hash(utils.EMBEDDINGS_PATH)
         self.crash("update", "manifest", record_id)
         operation = self.coordinator.wal.load()
-        # Drop a staged file to force regeneration from the committed database.
         stage_path(utils.INDEX_PATH, operation["operation_id"]).unlink()
         self.crash("recover", "memory_embeddings.npy")
         self.recover()

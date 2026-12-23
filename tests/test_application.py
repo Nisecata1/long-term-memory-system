@@ -1,5 +1,3 @@
-"""Exercise Agent -> stdio MCP -> independent application -> real MongoDB."""
-
 import asyncio
 import json
 import os

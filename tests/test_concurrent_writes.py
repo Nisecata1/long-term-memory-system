@@ -61,7 +61,7 @@ class StdioSessionPool:
         env = {
             **os.environ,
             "MEMORY_RAG_TEST_ROOT": str(self.root),
-            "PYTHONPATH": str(ROOT),
+            "PYTHONPATH": os.pathsep.join((str(ROOT / "src"), str(ROOT))),
             **self.extra_env,
         }
         self.stderr_sink = self.stack.enter_context(
@@ -420,7 +420,6 @@ class CrossProcessWriteTests(unittest.TestCase):
         }
 
         async def runner() -> tuple[dict[str, Any], float]:
-            # Import/initialize the client before the lock window starts.
             async with StdioSessionPool(self.root, 1) as pool:
                 holder = subprocess.Popen(
                     self._worker_command("hold_db_lock"),

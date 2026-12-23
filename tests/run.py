@@ -1,5 +1,3 @@
-"""Run tests with a private config and MongoDB; never inherit production paths."""
-
 import contextlib
 import ctypes
 import os
@@ -12,6 +10,7 @@ from pathlib import Path
 import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
+SRC = ROOT / "src"
 
 
 def free_port():
@@ -26,7 +25,6 @@ def main():
 
     with tempfile.TemporaryDirectory(prefix="memory-rag-tests-") as temporary:
         folder = Path(temporary).resolve()
-        # Checked before TemporaryDirectory's recursive cleanup.
         assert folder.parent == Path(tempfile.gettempdir()).resolve() and folder.name.startswith(
             "memory-rag-tests-"
         )
@@ -55,12 +53,20 @@ def main():
         config["migration"] = {"artifacts_dir": str(folder / "migrations")}
         path = folder / "settings.yaml"
         path.write_text(yaml.safe_dump(config, allow_unicode=True, sort_keys=False), encoding="utf8")
-        environment = {**os.environ, "MEMORY_RAG_CONFIG": str(path), "PYTHONIOENCODING": "utf-8"}
+        pythonpath = os.pathsep.join(
+            item for item in (str(SRC), str(ROOT), os.environ.get("PYTHONPATH", "")) if item
+        )
+        environment = {
+            **os.environ,
+            "MEMORY_RAG_CONFIG": str(path),
+            "PYTHONIOENCODING": "utf-8",
+            "PYTHONPATH": pythonpath,
+        }
         try:
             ready = subprocess.run(
                 [
                     sys.executable,
-                    str(ROOT / "application.py"),
+                    str(ROOT / "src/application.py"),
                     "migrate",
                     "--config",
                     str(path),

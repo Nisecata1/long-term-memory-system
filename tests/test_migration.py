@@ -1,5 +1,3 @@
-"""Test lossless migration, crash replay, cross-date discovery and rollback export."""
-
 import json
 import subprocess
 import sys
@@ -71,7 +69,7 @@ class MigrationIntegrationTests(unittest.TestCase):
                 result = subprocess.run(
                     [
                         sys.executable,
-                        str(root / "migration.py"),
+                        str(root / "src/migration.py"),
                         "--config",
                         str(config_path),
                         *map(str, arguments),
@@ -89,7 +87,6 @@ class MigrationIntegrationTests(unittest.TestCase):
                     execute("--source", source, "--run-dir", run)
                     report = json.loads((run / "verification.json").read_text(encoding="utf8"))
                     self.assertEqual(report["message_count"], 2)
-                    # Crash after committing the batch but before saving its checkpoint.
                     state = json.loads((run / "state.json").read_text(encoding="utf8"))
                     state.update(status="failed", last_id="", migrated_records=0)
                     (run / "state.json").write_text(json.dumps(state), encoding="utf8")

@@ -1,5 +1,3 @@
-"""Real MongoDB contract tests; uses an isolated database and deterministic vectors."""
-
 import copy
 import unittest
 import uuid
@@ -306,7 +304,6 @@ class MongoDBTests(unittest.TestCase):
         self.assertEqual(empty, {"items": [], "total": 0, "page": 1, "page_size": 20})
 
     def test_batch_iterators_leave_no_idle_cursors_between_batches(self):
-        # Exceed MongoDB's default 101-document first batch size so live cursors would stay open across yields.
         entries = []
         for index in range(110):
             ts = f"2026-01-01T00:{index // 60:02d}:{index % 60:02d}"

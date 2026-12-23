@@ -1,5 +1,3 @@
-"""Stdio MCP adapter. Application operations are ordinary HTTP JSON requests."""
-
 import asyncio
 import json
 import os
@@ -11,17 +9,16 @@ from mcp.server.lowlevel import Server
 from mcp.server.stdio import stdio_server
 from mcp.types import CallToolResult, TextContent, Tool
 
-# Hosts may launch this file from any working directory. Only the shared
-# lifecycle helper is imported from the application, never its business code.
 ROOT = Path(__file__).resolve().parents[1]
-if str(ROOT) not in sys.path:
-    sys.path.insert(0, str(ROOT))
+SRC = ROOT / "src"
+for path in (SRC, ROOT):
+    if str(path) not in sys.path:
+        sys.path.insert(0, str(path))
 
 from frontend.client import ApiError, MemoryClient  # noqa: E402
 
 
 async def backend_url() -> str:
-    """Resolve the target backend URL or bootstrap the local backend runtime."""
     configured = os.environ.get("MEMORY_API_URL")
     if configured:
         return configured
@@ -31,13 +28,11 @@ async def backend_url() -> str:
 
 
 async def run() -> None:
-    """Serve MCP tool schemas and proxy tool calls over stdio to the HTTP backend."""
     url = await backend_url()
     definitions = json.loads(Path(__file__).with_name("tools.json").read_text(encoding="utf-8"))
     tools = [Tool(**definition) for definition in definitions]
     async with MemoryClient(url) as client:
         if os.environ.get("MEMORY_API_URL"):
-            # Keep the adapter usable with older deployments and during a backend outage.
             try:
                 info = await asyncio.wait_for(client.status(), timeout=2)
             except (ApiError, asyncio.TimeoutError):
@@ -75,7 +70,6 @@ async def run() -> None:
 
 
 def main() -> None:
-    """Synchronous CLI entrypoint for launching the stdio MCP server."""
     asyncio.run(run())
 
 

@@ -1,5 +1,3 @@
-"""Read whole records only when callers actually need dialogue contents."""
-
 from __future__ import annotations
 
 import json
@@ -115,8 +113,6 @@ class ReadOptimizationTests(unittest.TestCase):
                 validate_reference_doc_path=False,
             ),
         }
-        # A legacy empty row is valid at the database level but must not acquire
-        # an index entry merely because the optimized query now reads fewer fields.
         empty = {
             **known,
             "id": "convMemId-differential-empty",

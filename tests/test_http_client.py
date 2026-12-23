@@ -1,5 +1,3 @@
-"""HTTP adapter checks independent of databases and the NiceGUI runtime."""
-
 import json
 import os
 import socket

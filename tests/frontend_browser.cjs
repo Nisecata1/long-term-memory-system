@@ -1,4 +1,3 @@
-// Run against tests/run.py --serve-web-fixture and its separate NiceGUI process.
 const {chromium} = require('playwright');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');

@@ -8,5 +8,5 @@ if (-not $Python) {
     $localPython = Join-Path $PSScriptRoot '.venv\Scripts\python.exe'
     $Python = if (Test-Path -LiteralPath $localPython) { $localPython } else { 'python' }
 }
-& $Python -u "$PSScriptRoot\application.py" $Action --config $Config
+& $Python -u "$PSScriptRoot\src\application.py" $Action --config $Config
 exit $LASTEXITCODE
