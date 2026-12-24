@@ -12,13 +12,16 @@ from server_utils import (
     FIELD_RECORD_DERIVATION_SIGNATURE,
     INDEX_PATH,
     MATCHED_FIELDS_LIMIT,
+    MAX_LINKED_FACTS,
     MAX_TOP_K,
     META_PATH,
+    PUBLIC_MEMORY_KIND_VALUES,
     RETRIEVAL_FIELD_SIGNATURE,
     RETURN_MESSAGE_NUM,
     SEARCH_MIN_SIMILARITY,
     SEARCH_RESULT_FIELDS,
     STORAGE_BACKEND,
+    LinkListInput,
     SourcePathListInput,
     TagListInput,
     build_dialogue_context,
@@ -128,14 +131,79 @@ def delete_records_by_ids(
     return result
 
 
+def _resolve_search_kind(kind: str | None) -> Literal["conversation", "fact"] | None:
+    if kind is None:
+        return None
+    if not isinstance(kind, str) or kind not in PUBLIC_MEMORY_KIND_VALUES:
+        raise ValueError("kind must be 'conversation' or 'fact'")
+    return kind  # type: ignore[return-value]
+
+
+def _collect_linked_facts(
+    results: list[dict[str, Any]],
+    max_linked_facts: int = MAX_LINKED_FACTS,
+) -> list[dict[str, Any]]:
+    direct_ids = {str(item.get("id") or "").strip() for item in results}
+    linked_from_map: dict[str, list[str]] = {}
+    best_score_map: dict[str, float] = {}
+    for item in results:
+        if item.get("memory_kind") != "fact":
+            continue
+        source_id = str(item.get("id") or "").strip()
+        source_score = float(item.get("score") or 0.0)
+        for raw_link in item.get("links") or []:
+            linked_id = str(raw_link or "").strip()
+            if not linked_id or linked_id in direct_ids or linked_id.startswith("fmem-"):
+                continue
+            sources = linked_from_map.setdefault(linked_id, [])
+            if source_id and source_id not in sources:
+                sources.append(source_id)
+            best_score_map[linked_id] = max(source_score, best_score_map.get(linked_id, float("-inf")))
+    if not linked_from_map or max_linked_facts <= 0:
+        return []
+    parents = fetch_search_parents_by_ids(sorted(linked_from_map.keys()))
+    candidates: list[dict[str, Any]] = []
+    for entry in parents:
+        if entry.get("memory_kind") != "fact":
+            continue
+        entry_id = str(entry.get("id") or "").strip()
+        if entry_id not in linked_from_map:
+            continue
+        candidates.append(
+            {
+                "id": entry_id,
+                "memory_kind": "fact",
+                "created_at": entry.get("created_at"),
+                "updated_at": entry.get("updated_at"),
+                "title": entry.get("title"),
+                "short_summary": entry.get("short_summary"),
+                "tags": list(entry.get("tags") or []),
+                "links": list(entry.get("links") or []),
+                "linked_from": linked_from_map[entry_id],
+            }
+        )
+    candidates.sort(
+        key=lambda item: (
+            len(item["linked_from"]),
+            best_score_map.get(item["id"], float("-inf")),
+            str(item.get("updated_at") or ""),
+            str(item["id"]),
+        ),
+        reverse=True,
+    )
+    return candidates[:max_linked_facts]
+
+
 def search_records(
     query: str,
     top_k: int | None = None,
     embedder: Any | None = None,
     model_path: str | None = None,
     message_top_k: int | None = None,
+    kind: Literal["conversation", "fact"] | None = None,
 ) -> list[dict[str, Any]]:
     resolved_message_top_k = resolve_message_top_k(message_top_k)
+    resolved_kind = _resolve_search_kind(kind)
     normalized_query = str(query or "").strip()
     if not normalized_query:
         raise ValueError("query is required")
@@ -226,6 +294,8 @@ def search_records(
             source_entry = matched_entry
             result_id = entry_id
             matched_field_name = ""
+        if resolved_kind is not None and source_entry.get("memory_kind") != resolved_kind:
+            continue
         result = aggregated_results.get(result_id)
         if result is None:
             result = {field_name: source_entry.get(field_name) for field_name in SEARCH_RESULT_FIELDS}
@@ -274,6 +344,8 @@ def search_records(
                 matched_message_scores.get(result_id, {}), resolved_message_top_k
             )
             result["matched_message_ids"] = [message["message_id"] for message in result["matched_messages"]]
+        elif public_entry_map[result_id].get("memory_kind") == "fact":
+            result["links"] = list(public_entry_map[result_id].get("links") or [])
         field_score_map = matched_field_scores.get(result_id) or {}
         if field_score_map:
             result["matched_fields"] = [
@@ -296,23 +368,28 @@ def save_record(
     short_summary: str,
     raw_dialogue: Any = None,
     tags: list[str] | str | None = None,
+    links: list[str] | str | None = None,
     source_paths: list[str] | str | None = None,
     reference_doc_path: str | None = None,
     record_id_override: str | None = None,
     embedder: Any | None = None,
     model_path: str | None = None,
+    content: str | None = None,
 ) -> dict[str, Any]:
     ensure_write_operations_allowed()
+    entry_id = str(record_id_override or "").strip() or generate_memory_id(memory_kind)
     payload = build_payload(
         memory_kind=memory_kind,
         title=title,
         short_summary=short_summary,
+        content=content,
         raw_dialogue=raw_dialogue,
         tags=tags,
+        links=links,
+        exclude_link_id=entry_id,
         source_paths=source_paths,
         reference_doc_path=reference_doc_path,
     )
-    entry_id = str(record_id_override or "").strip() or generate_memory_id(memory_kind)
 
     resolved_model_path = model_path or resolve_embed_model_path()
 
@@ -456,7 +533,7 @@ def save_conversation(
         Field(
             description=(
                 "必填。用于嵌入检索的简短摘要，建议控制在一两句话内。"
-                "这个字段需要 AI 主动总结，会放在 retrieval_fields 的第二位。"
+                "这个字段需要 AI 主动总结，会生成独立的语义检索切片参与向量检索。"
                 "内容只应来自已验证事实、用户明确实践过的操作，或有直接证据支撑的结论；如果与已有已验证内容相似，优先融合整理，不要重复新编近似说法。"
             ),
         ),
@@ -468,7 +545,7 @@ def save_conversation(
                 "必填。结构为 {schema_version: 1, messages: [...], metadata?: {...}}。"
                 "messages 每项必须包含 role（仅 user 或 assistant）和非空 content；"
                 "message_id 可省略并由服务端稳定生成，timestamp、metadata 可选。"
-                "主 raw_dialogue 不进入主记忆 retrieval_fields，但每条消息会按模型 token 上限切片并派生内部 field_record。"
+                "每条消息会按模型 token 上限切片并派生内部 field_record 检索切片。"
             ),
             json_schema_extra={
                 "examples": [
@@ -520,20 +597,96 @@ def save_conversation(
     )
 
 
+def save_fact(
+    title: Annotated[
+        str,
+        Field(
+            description="必填。事实标题，用一句话概括这条长期事实。只写已验证事实、用户明确确认的信息，或有直接证据支撑的结论；不要补写未经验证的推测、归因或建议。"
+        ),
+    ],
+    short_summary: Annotated[
+        str,
+        Field(
+            description=(
+                "必填。用于嵌入检索的简短摘要，建议控制在一两句话内。"
+                "这个字段需要 AI 主动总结，会生成独立的语义检索切片参与向量检索。"
+                "内容只应来自已验证事实、用户明确确认的信息，或有直接证据支撑的结论；如果与已有已验证内容相似，优先更新合并。"
+            ),
+        ),
+    ],
+    content: Annotated[
+        str,
+        Field(
+            description=(
+                "必填。长期事实的完整正文内容，支持动态高频更新。"
+                "如果用户指定了参考文档，这里的信息不能比参考文档更少。"
+                "只允许写入已验证事实、用户明确确认的信息，或能被文件、截图、日志、命令输出直接证明的结论。"
+            )
+        ),
+    ],
+    tags: Annotated[
+        TagListInput,
+        Field(
+            default=None,
+            description="最终存储必有。推荐由 AI 传入标签数组；如果缺失，服务端会做基础兜底补全。",
+            json_schema_extra={"examples": [["fact", "个人信息", "长期事实"]]},
+        ),
+    ] = None,
+    links: Annotated[
+        LinkListInput,
+        Field(
+            default=None,
+            description="可选。关联的长期记忆 ID 列表（参考 A-Mem 语义链接机制，推荐指向相关 factMemId-*），用于检索阶段的一跳关联召回与事实网络维护。",
+            json_schema_extra={"examples": [["factMemId-123456789abc"]]},
+        ),
+    ] = None,
+    source_paths: Annotated[
+        SourcePathListInput,
+        Field(
+            default=None,
+            description="可选。普通来源材料路径或链接列表，例如日志、网页、截图来源。",
+            json_schema_extra={"examples": [["C:\\Users\\ndir\\notes\\fact-source.md"]]},
+        ),
+    ] = None,
+    reference_doc_path: Annotated[
+        str | None,
+        Field(
+            default=None,
+            description=(
+                "可选。参考文档路径。仅当用户指定了现成文档让 AI 归档时填写，不与 source_paths 混用。"
+            ),
+        ),
+    ] = None,
+) -> dict[str, Any]:
+    return save_record(
+        memory_kind="fact",
+        title=title,
+        short_summary=short_summary,
+        content=content,
+        tags=tags,
+        links=links,
+        source_paths=source_paths,
+        reference_doc_path=reference_doc_path,
+    )
+
+
 def update(
     id: Annotated[
         str,
-        Field(description="必填。要更新的目标记录 id，例如 convMemId-xxxx 或 eventMemId-xxxx。"),
+        Field(
+            description="必填。要更新的目标记录 id，例如 convMemId-xxxx 或 factMemId-xxxx。"
+        ),
     ],
     changes: Annotated[
         dict[str, Any],
         Field(
             description=(
                 "必填。要修改的字段键值对对象，只传要改的业务字段。"
-                "允许字段包括 title、short_summary、raw_dialogue、tags、source_paths、reference_doc_path。"
+                "conversation 允许字段包括 title、short_summary、raw_dialogue、tags、source_paths、reference_doc_path；"
+                "fact 允许字段包括 title、short_summary、content、tags、links、source_paths、reference_doc_path。"
                 "修改 raw_dialogue 时必须传完整结构化对象，不能传字符串、null 或空对象。"
                 "应先通过 get_details_by_ids(full_dialogue=true) 读取全文；带 context 的只读上下文视图会被拒绝。"
-                "服务端会整体替换并重建这条会话的消息级 field_record。"
+                "服务端会整体替换并重建受影响的检索切片。"
                 "传入的业务字段值只应包含已验证事实、用户明确实践过的操作，或能被文件、截图、日志、命令输出直接证明的结论；"
                 "不要把未验证的推测、归因或建议写成更新内容。"
                 "如果与原记录或其他已有记录中的已验证内容相似，优先融合整理，不要重复补一条近似说法。"
@@ -568,8 +721,16 @@ def search(
             description="可选。每条聊天记忆最多返回的代表消息数，必须为正整数；省略或 null 使用 search.message_top_k 配置，配置缺失默认3。先按记录内分差筛选，再排除距离已选消息不超过 results.returnMessageNum 的候选，不足时不凑数。",
         ),
     ] = None,
+    kind: Annotated[
+        Literal["conversation", "fact"] | None,
+        Field(
+            default=None,
+            description="可选。限定检索的记忆类型（'conversation' 或 'fact'）；省略或 null 默认全库混合搜索。",
+        ),
+    ] = None,
 ) -> dict[str, Any]:
     resolved_message_top_k = resolve_message_top_k(message_top_k)
+    resolved_kind = _resolve_search_kind(kind)
     rebuild_state = load_rebuild_state()
     resolved_top_k = max(1, min(5 if top_k is None else int(top_k), MAX_TOP_K))
     rebuild_state_name = str(rebuild_state.get("state") or "").strip()
@@ -578,7 +739,9 @@ def search(
             "query": query,
             "top_k": resolved_top_k,
             "message_top_k": resolved_message_top_k,
+            "kind": resolved_kind,
             "results": [],
+            "linked_facts": [],
             "search_available": False,
             "rebuild_state": "running",
             "index_refresh_reason": str(rebuild_state.get("index_refresh_reason") or ""),
@@ -592,19 +755,28 @@ def search(
             "query": query,
             "top_k": resolved_top_k,
             "message_top_k": resolved_message_top_k,
+            "kind": resolved_kind,
             "results": [],
+            "linked_facts": [],
             "search_available": False,
             "rebuild_state": "failed",
             "index_refresh_reason": str(rebuild_state.get("index_refresh_reason") or ""),
             "message": "索引重建上一次失败了；先触发一次新的写入，让系统重新重建索引，再继续 search。",
             "last_error": str(rebuild_state.get("last_error") or ""),
         }
-    results = search_records(query=query, top_k=top_k, message_top_k=resolved_message_top_k)
+    results = search_records(
+        query=query,
+        top_k=top_k,
+        message_top_k=resolved_message_top_k,
+        kind=resolved_kind,
+    )
     return {
         "query": query,
         "top_k": resolved_top_k,
         "message_top_k": resolved_message_top_k,
+        "kind": resolved_kind,
         "results": results,
+        "linked_facts": _collect_linked_facts(results),
     }
 
 
@@ -612,8 +784,8 @@ def get_details_by_ids(
     ids: Annotated[
         list[str],
         Field(
-            description='必填。要读取的主记忆 id 数组，不接受消息 msg-* 或内部 fmem-* 作为详情定位。即使只查一条也传 ids=["convMemId-xxxx"]；只传 ids 默认读取聊天末尾预览。',
-            json_schema_extra={"examples": [["convMemId-123456789abc", "eventMemId-abcdef123456"]]},
+            description='必填。要读取的主记忆 id 数组，不接受消息 msg-* 或内部 fmem-* 作为详情定位。即使只查一条也传 ids=["convMemId-xxxx"] 或 ids=["factMemId-xxxx"]；conversation 只传 ids 默认读取聊天末尾预览。',
+            json_schema_extra={"examples": [["convMemId-123456789abc", "factMemId-abcdef123456"]]},
         ),
     ],
     matched_message_ids: Annotated[
@@ -638,8 +810,8 @@ def delete_by_ids(
     ids: Annotated[
         list[str],
         Field(
-            description='必填。要删除的记录 id 数组。即使只删一条，也需要传 ids=["convMemId-xxxx"]。',
-            json_schema_extra={"examples": [["convMemId-123456789abc", "eventMemId-abcdef123456"]]},
+            description='必填。要删除的记录 id 数组。即使只删一条，也需要传 ids=["convMemId-xxxx"] 或 ids=["factMemId-xxxx"]。',
+            json_schema_extra={"examples": [["convMemId-123456789abc", "factMemId-abcdef123456"]]},
         ),
     ],
 ) -> dict[str, Any]:

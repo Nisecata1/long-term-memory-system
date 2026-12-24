@@ -16,7 +16,6 @@ from dialogue_records import (
     build_chat_dialogue_field_record_entries,
     build_field_record_entries,
     build_indexable_entry_payloads,
-    build_retrieval_text,
     is_field_record_entry,
     normalize_store_entry,
     plan_field_record_delta,
@@ -800,8 +799,6 @@ def _try_incremental_update_vectors(
     current_entry_id_set: set[str],
     cached_embeddings: np.ndarray,
     cached_row_ids: list[str],
-    normalized_previous_entry: dict[str, Any] | None,
-    normalized_updated_entry: dict[str, Any],
     updated_field_record_delta: dict[str, Any],
     updated_field_record_entries_for_vector: list[dict[str, Any]],
     embedder: Any | None,
@@ -814,12 +811,7 @@ def _try_incremental_update_vectors(
         for record_id in updated_field_record_delta["removed_field_record_ids"]
         if str(record_id or "").strip()
     ]
-    main_text_changed = normalized_previous_entry is None or build_retrieval_text(
-        normalized_previous_entry
-    ) != build_retrieval_text(normalized_updated_entry)
     reencoded_entries = list(updated_field_record_entries_for_vector)
-    if main_text_changed:
-        reencoded_entries.insert(0, normalized_updated_entry)
     reencoded_payloads = build_indexable_entry_payloads(reencoded_entries)
     reencoded_id_set = {entry_id for entry_id, _, _ in reencoded_payloads}
 
@@ -973,8 +965,6 @@ def update_store_and_rebuild(
                 current_entry_id_set=current_entry_id_set,
                 cached_embeddings=cached_embeddings,
                 cached_row_ids=cached_row_ids,
-                normalized_previous_entry=normalized_previous_entry,
-                normalized_updated_entry=normalized_updated_entry,
                 updated_field_record_delta=delta,
                 updated_field_record_entries_for_vector=vector_field_entries,
                 embedder=embedder,

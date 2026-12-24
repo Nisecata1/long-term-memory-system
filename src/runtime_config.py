@@ -11,14 +11,33 @@ import yaml
 CURRENT_DIR = Path(__file__).resolve().parents[1]
 CONFIG_DIR = CURRENT_DIR / "config"
 
-PUBLIC_MEMORY_KIND_VALUES: tuple[str, ...] = ("conversation",)
+PUBLIC_MEMORY_KIND_VALUES: tuple[str, ...] = ("conversation", "fact")
 INTERNAL_MEMORY_KIND_VALUES: tuple[str, ...] = ("field_record",)
 
-UPDATE_ALLOWED_FIELDS: tuple[str, ...] = (
+CONVERSATION_UPDATE_ALLOWED_FIELDS: tuple[str, ...] = (
     "title",
     "short_summary",
     "raw_dialogue",
     "tags",
+    "source_paths",
+    "reference_doc_path",
+)
+FACT_UPDATE_ALLOWED_FIELDS: tuple[str, ...] = (
+    "title",
+    "short_summary",
+    "content",
+    "tags",
+    "links",
+    "source_paths",
+    "reference_doc_path",
+)
+UPDATE_ALLOWED_FIELDS: tuple[str, ...] = (
+    "title",
+    "short_summary",
+    "content",
+    "raw_dialogue",
+    "tags",
+    "links",
     "source_paths",
     "reference_doc_path",
 )
@@ -28,14 +47,27 @@ UPDATE_SYSTEM_FIELDS: tuple[str, ...] = (
     "updated_at",
     "retrieval_fields",
 )
-UPDATE_LIST_FIELDS: set[str] = {"tags", "source_paths"}
+UPDATE_LIST_FIELDS: set[str] = {"tags", "source_paths", "links"}
 UPDATE_NULL_CLEARABLE_FIELDS: set[str] = {"reference_doc_path"}
 
+CONVERSATION_FIELD_RECORD_CANDIDATE_FIELDS: tuple[str, ...] = (
+    "title",
+    "short_summary",
+)
+FACT_FIELD_RECORD_CANDIDATE_FIELDS: tuple[str, ...] = (
+    "title",
+    "short_summary",
+    "content",
+)
+FACT_RETRIEVAL_FIELD_CANDIDATES: tuple[str, ...] = (
+    "title",
+    "short_summary",
+    "content",
+)
 FIELD_RECORD_CANDIDATE_FIELDS: tuple[str, ...] = (
     "title",
     "short_summary",
-    "tags",
-    "reference_doc_path",
+    "content",
 )
 CONVERSATION_DIALOGUE_FIELD_NAME = "raw_dialogue"
 SUPPORTED_FIELD_RECORD_SOURCE_FIELDS: tuple[str, ...] = (
@@ -46,11 +78,12 @@ SUPPORTED_FIELD_RECORD_SOURCE_FIELDS: tuple[str, ...] = (
 CHAT_DIALOGUE_SCHEMA_VERSION = 1
 CHAT_DIALOGUE_ROLES: tuple[str, ...] = ("user", "assistant")
 MATCHED_FIELDS_LIMIT = 3
+MAX_LINKED_FACTS = 10
 BACKGROUND_REBUILD_MODE = "background_full_rebuild"
 REBUILD_STALE_GRACE_SECONDS = 30.0
 
-MemoryKind = Literal["conversation"]
-StoredMemoryKind = Literal["conversation", "field_record"]
+MemoryKind = Literal["conversation", "fact"]
+StoredMemoryKind = Literal["conversation", "fact", "field_record"]
 
 
 def default_config_path() -> Path:
@@ -379,8 +412,12 @@ class RuntimeConfig:
 
     @property
     def field_record_derivation_signature(self) -> str:
+        conv_fields = ",".join((*CONVERSATION_FIELD_RECORD_CANDIDATE_FIELDS, CONVERSATION_DIALOGUE_FIELD_NAME))
+        fact_fields = ",".join(FACT_FIELD_RECORD_CANDIDATE_FIELDS)
         return (
-            "chat_dialogue_v1"
+            "chunks_only_v2"
+            f"|conv={conv_fields}"
+            f"|fact={fact_fields}"
             "|roles=user,assistant"
             f"|chunk_max={self.values['conversation_chunk_max_tokens']}"
             f"|chunk_overlap={self.values['conversation_chunk_overlap_tokens']}"

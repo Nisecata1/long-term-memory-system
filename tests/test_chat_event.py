@@ -123,10 +123,91 @@ class ChatEventTests(unittest.TestCase):
             columns = {
                 row["name"] for row in connection.execute("PRAGMA table_info(conversations)").fetchall()
             }
-            self.assertEqual(connection.execute("PRAGMA user_version").fetchone()[0], 4)
-            self.assertTrue({"memory_registry", "conversations", "field_records"}.issubset(tables))
+            fact_columns = {
+                row["name"] for row in connection.execute("PRAGMA table_info(facts)").fetchall()
+            }
+            self.assertEqual(connection.execute("PRAGMA user_version").fetchone()[0], 6)
+            self.assertTrue({"conversations", "facts", "retrieval_chunks"}.issubset(tables))
+            self.assertNotIn("memory_registry", tables)
             self.assertIn("raw_dialogue", columns)
             self.assertNotIn("detailed_summary", columns)
+            self.assertNotIn("links_json", columns)
+            self.assertIn("links_json", fact_columns)
+
+    def test_sqlite_schema_v5_upgrades_to_v6_with_fact_links(self) -> None:
+        v5_db = self.db_path.parent / "legacy_v5.db"
+        with closing(sqlite3.connect(v5_db)) as connection:
+            connection.execute("""
+                CREATE TABLE conversations (
+                    id TEXT PRIMARY KEY,
+                    title TEXT NOT NULL,
+                    short_summary TEXT NOT NULL,
+                    raw_dialogue TEXT NOT NULL DEFAULT '',
+                    reference_doc_path TEXT NOT NULL,
+                    tags_json TEXT NOT NULL,
+                    source_paths_json TEXT NOT NULL,
+                    retrieval_fields_json TEXT NOT NULL,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                )
+            """)
+            connection.execute("""
+                CREATE TABLE facts (
+                    id TEXT PRIMARY KEY,
+                    title TEXT NOT NULL,
+                    short_summary TEXT NOT NULL,
+                    content TEXT NOT NULL,
+                    reference_doc_path TEXT NOT NULL,
+                    tags_json TEXT NOT NULL,
+                    source_paths_json TEXT NOT NULL,
+                    retrieval_fields_json TEXT NOT NULL,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                )
+            """)
+            connection.execute("""
+                INSERT INTO facts VALUES (
+                    'factMemId-v5', '旧版事实', '摘要', '正文', '', '["old"]', '[]',
+                    '["title","short_summary","content"]', '2026-01-01T00:00:00', '2026-01-01T00:00:00'
+                )
+            """)
+            connection.execute("PRAGMA user_version = 5")
+            connection.commit()
+        with closing(sqlite3.connect(v5_db)) as connection:
+            connection.row_factory = sqlite3.Row
+            utils.initialize_sqlite_schema(connection)
+            self.assertEqual(connection.execute("PRAGMA user_version").fetchone()[0], 6)
+            row = connection.execute(
+                "SELECT links_json FROM facts WHERE id = 'factMemId-v5'"
+            ).fetchone()
+            self.assertEqual(row["links_json"], "[]")
+
+    def test_fact_links_validation_and_conversation_restriction(self) -> None:
+        fact_payload = utils.build_payload(
+            memory_kind="fact",
+            title="带链接的事实",
+            short_summary="摘要",
+            content="正文",
+            links=["factMemId-a", "factMemId-self", "factMemId-a", " ", "factMemId-b"],
+            exclude_link_id="factMemId-self",
+            validate_reference_doc_path=False,
+        )
+        self.assertEqual(fact_payload["links"], ["factMemId-a", "factMemId-b"])
+        self.assertNotIn("links", fact_payload["retrieval_fields"])
+        with self.assertRaisesRegex(ValueError, "field_record id"):
+            utils.build_payload(
+                memory_kind="fact",
+                title="非法链接",
+                short_summary="摘要",
+                content="正文",
+                links=["fmem-123456789abc"],
+                validate_reference_doc_path=False,
+            )
+        with self.assertRaisesRegex(ValueError, "unsupported for conversation"):
+            utils.validate_update_changes_for_entry(
+                {"id": "convMemId-1", "memory_kind": "conversation"},
+                utils.validate_update_changes({"links": ["factMemId-a"]}),
+            )
 
     def test_chat_payload_indexes_structured_messages_only_through_field_records(self) -> None:
         dialogue = build_dialogue("secret question", "secret response")
@@ -140,7 +221,10 @@ class ChatEventTests(unittest.TestCase):
         )
         self.assertNotIn("detailed_summary", payload)
         self.assertEqual(payload["raw_dialogue"], dialogue)
+        self.assertEqual(payload["retrieval_fields"], ["title", "short_summary"])
         self.assertNotIn("raw_dialogue", payload["retrieval_fields"])
+        self.assertNotIn("tags", payload["retrieval_fields"])
+        self.assertNotIn("reference_doc_path", payload["retrieval_fields"])
         self.assertNotIn("secret", utils.build_retrieval_text(payload))
         field_records = utils.build_field_record_entries(
             {
@@ -151,6 +235,10 @@ class ChatEventTests(unittest.TestCase):
             },
             dialogue_tokenizer=CharacterTokenizer(model_max_length=512),
             model_path=str(self.db_path.parent),
+        )
+        self.assertEqual(
+            {entry["source_field_name"] for entry in field_records},
+            {"title", "short_summary", "raw_dialogue"},
         )
         raw_records = [entry for entry in field_records if entry["source_field_name"] == "raw_dialogue"]
         self.assertEqual(len(raw_records), 2)
@@ -254,7 +342,7 @@ class ChatEventTests(unittest.TestCase):
         base_times = {"created_at": "2026-01-01T00:00:00", "updated_at": "2026-01-01T00:00:00"}
         entries = [
             {"id": "convMemId-new", **base_times, **conv_payload},
-            {"id": "eventMemId-legacy", **base_times, **legacy_payload},
+            {"id": "convMemId-legacy", **base_times, **legacy_payload},
         ]
         with closing(sqlite3.connect(self.db_path)) as connection:
             utils.initialize_sqlite_schema(connection)
@@ -272,7 +360,7 @@ class ChatEventTests(unittest.TestCase):
             )
             full_details = server.get_detail_records_by_ids(
                 [
-                    "eventMemId-legacy",
+                    "convMemId-legacy",
                     "convMemId-new",
                     "missing-id",
                 ],
@@ -284,7 +372,7 @@ class ChatEventTests(unittest.TestCase):
         self.assertEqual(
             [record["id"] for record in full_details["records"]],
             [
-                "eventMemId-legacy",
+                "convMemId-legacy",
                 "convMemId-new",
             ],
         )
@@ -304,16 +392,16 @@ class ChatEventTests(unittest.TestCase):
                 "source_paths",
             },
         )
-        self.assertEqual(by_id["eventMemId-legacy"]["memory_kind"], "conversation")
-        self.assertEqual(by_id["eventMemId-legacy"]["raw_dialogue"], "legacy plain text")
+        self.assertEqual(by_id["convMemId-legacy"]["memory_kind"], "conversation")
+        self.assertEqual(by_id["convMemId-legacy"]["raw_dialogue"], "legacy plain text")
         with self.assertRaisesRegex(ValueError, "full_dialogue=true"):
-            server.get_detail_records_by_ids(["eventMemId-legacy"])
+            server.get_detail_records_by_ids(["convMemId-legacy"])
 
     def test_detail_id_routing_supports_legacy_prefixes_and_rejects_field_records(self) -> None:
         self.assertEqual(utils.resolve_memory_kind_from_record_id("convMemId-1"), "conversation")
-        self.assertEqual(utils.resolve_memory_kind_from_record_id("eventMemId-1"), "conversation")
+        self.assertEqual(utils.resolve_memory_kind_from_record_id("factMemId-1"), "fact")
         for legacy_id in (
-            "factMemId-1",
+            "eventMemId-1",
             "projMemId-1",
             "projRegId-1",
             "projRegisterMemId-1",
@@ -327,13 +415,13 @@ class ChatEventTests(unittest.TestCase):
     def test_retrieval_signature_and_result_field_boundaries_remain_stable(self) -> None:
         self.assertEqual(
             utils.RETRIEVAL_FIELD_SIGNATURE,
-            "title|short_summary|problem_background|analysis|action_steps|validation_result|tags|reference_doc_path",
+            "title|short_summary",
         )
         self.assertNotIn("raw_dialogue", utils.SEARCH_RESULT_FIELDS)
         self.assertNotIn("detail_result_fields", utils.PROJECT_CONFIG)
         self.assertEqual(
             utils.FIELD_RECORD_DERIVATION_SIGNATURE,
-            "chat_dialogue_v1|roles=user,assistant|chunk_max=1024|chunk_overlap=128",
+            "chunks_only_v2|conv=title,short_summary,raw_dialogue|fact=title,short_summary,content|roles=user,assistant|chunk_max=1024|chunk_overlap=128",
         )
         self.assertIsNone(utils.SEARCH_MIN_SIMILARITY)
 
@@ -355,7 +443,7 @@ class ChatEventTests(unittest.TestCase):
                 )
 
         parent_a = {
-            "id": "eventMemId-parent-a",
+            "id": "convMemId-parent-a",
             "memory_kind": "conversation",
             "title": "parent a",
             "short_summary": "summary a",
@@ -365,7 +453,7 @@ class ChatEventTests(unittest.TestCase):
             "reference_doc_path": "",
         }
         parent_b = {
-            "id": "eventMemId-parent-b",
+            "id": "convMemId-parent-b",
             "memory_kind": "conversation",
             "title": "parent b",
             "short_summary": "summary b",
@@ -533,6 +621,10 @@ class ChatEventTests(unittest.TestCase):
             )
             self.assertNotIn("_".join(("fact", "extraction", "reminder")), saved)
             record_id = saved["id"]
+            saved_meta = json.loads(utils.META_PATH.read_text(encoding="utf-8"))
+            self.assertTrue(all(eid.startswith("fmem-") for eid in saved_meta["row_to_id"]))
+            self.assertNotIn(record_id, saved_meta["row_to_id"])
+            self.assertNotIn("conv-seed", saved_meta["row_to_id"])
             search_results = server.search_records(
                 query="chat summary",
                 embedder=embedder,
@@ -556,7 +648,7 @@ class ChatEventTests(unittest.TestCase):
                 model_path=str(model_dir),
             )
             self.assertNotIn("index_refresh_state", title_updated)
-            self.assertEqual(len(embedder.texts), 2)
+            self.assertEqual(len(embedder.texts), 1)
             self.assertTrue(any("updated title" in text for text in embedder.texts))
 
             embedder.texts.clear()
@@ -567,12 +659,26 @@ class ChatEventTests(unittest.TestCase):
                 model_path=str(model_dir),
             )
             self.assertNotIn("index_refresh_state", summary_updated)
-            self.assertEqual(len(embedder.texts), 2)
+            self.assertEqual(len(embedder.texts), 1)
             self.assertTrue(any("updated summary" in text for text in embedder.texts))
+
+            embedder.texts.clear()
+            tags_updated = server.update_record(
+                record_id=record_id,
+                changes={"tags": ["updated-tag"]},
+                embedder=embedder,
+                model_path=str(model_dir),
+            )
+            self.assertNotIn("index_refresh_state", tags_updated)
+            self.assertEqual(embedder.texts, [])
+            self.assertEqual(
+                server.get_detail_records_by_ids([record_id])["records"][0]["tags"],
+                ["updated-tag"],
+            )
 
             with closing(utils.get_sqlite_connection()) as connection:
                 raw_rows = connection.execute(
-                    "SELECT id, source_field_value_text FROM field_records WHERE source_memory_id = ? AND source_field_name = 'raw_dialogue' ORDER BY id",
+                    "SELECT id, source_field_value_text FROM retrieval_chunks WHERE source_memory_id = ? AND source_field_name = 'raw_dialogue' ORDER BY id",
                     (record_id,),
                 ).fetchall()
             self.assertEqual(len(raw_rows), 2)
@@ -598,7 +704,7 @@ class ChatEventTests(unittest.TestCase):
             )
             with closing(utils.get_sqlite_connection()) as connection:
                 updated_raw_rows = connection.execute(
-                    "SELECT id, source_field_value_text FROM field_records WHERE source_memory_id = ? AND source_field_name = 'raw_dialogue'",
+                    "SELECT id, source_field_value_text FROM retrieval_chunks WHERE source_memory_id = ? AND source_field_name = 'raw_dialogue'",
                     (record_id,),
                 ).fetchall()
             updated_raw_field_ids = {str(row["id"]) for row in updated_raw_rows}
@@ -689,7 +795,7 @@ class ChatEventTests(unittest.TestCase):
                 model_path=str(model_dir),
             )
         self.assertNotIn("index_refresh_state", result)
-        self.assertEqual(len(embedder.texts), 3, embedder.texts)
+        self.assertEqual(len(embedder.texts), 2, embedder.texts)
         self.assertTrue(any("unrelated" in text for text in embedder.texts), embedder.texts)
         with self.artifact_paths["META_PATH"].open("r", encoding="utf-8") as handle:
             repaired_meta = json.load(handle)

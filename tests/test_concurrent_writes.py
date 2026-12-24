@@ -238,6 +238,8 @@ class CrossProcessWriteTests(unittest.TestCase):
     def _assert_index_consistent(self) -> None:
         inspected = self._inspect()
         self.assertEqual(inspected["ids"], inspected["meta_ids"])
+        self.assertEqual(inspected["field_record_count"], len(inspected["ids"]))
+        self.assertTrue(all(entry_id.startswith("fmem-") for entry_id in inspected["ids"]))
         self.assertEqual(inspected["npy_shape"][0], len(inspected["ids"]))
         self.assertEqual(inspected["faiss_ntotal"], len(inspected["ids"]))
         self.assertEqual(inspected["npy_shape"][1], inspected["meta_dim"])
@@ -334,7 +336,7 @@ class CrossProcessWriteTests(unittest.TestCase):
         self.assertFalse(errors, errors[:3])
 
         inspected = self._inspect()
-        self.assertIn("conv-concurrency-seed", inspected["ids"])
+        self.assertIn("conv-concurrency-seed", inspected["public_ids"])
         self._assert_index_consistent()
 
         async def read_detail() -> dict[str, Any]:
@@ -407,7 +409,7 @@ class CrossProcessWriteTests(unittest.TestCase):
         self.assertFalse(errors, errors[:3])
         inspected = self._inspect()
         self.assertEqual(inspected["orphan_field_record_count"], 0)
-        self.assertTrue(all(victim_id not in inspected["ids"] for victim_id in deleted_ids))
+        self.assertTrue(all(victim_id not in inspected["public_ids"] for victim_id in deleted_ids))
         self._assert_index_consistent()
 
     def _save_while_database_locked(self, seconds: int) -> tuple[dict[str, Any], float]:

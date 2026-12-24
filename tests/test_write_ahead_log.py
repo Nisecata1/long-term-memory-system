@@ -173,6 +173,7 @@ class WriteAheadLogTests(unittest.TestCase):
         if ordered:
             meta = json.loads(utils.META_PATH.read_bytes())
             self.assertEqual(meta["row_to_id"], [row[0] for row in ordered])
+            self.assertTrue(all(eid.startswith("fmem-") for eid in meta["row_to_id"]))
             expected = utils.l2_normalize(self.embedder.encode([row[2] for row in ordered]))
             np.testing.assert_allclose(np.load(utils.EMBEDDINGS_PATH), expected, atol=1e-6)
             idx = faiss.read_index(str(utils.INDEX_PATH))
@@ -254,7 +255,7 @@ class WriteAheadLogTests(unittest.TestCase):
         self.crash("save", "commit", "verified existing data")
         self.recover()
         before = self.coordinator._hashes()
-        state = self.store.db["_schema"]
+        state = self.store.db["_system_state"]
         legacy_hashes = {name: digest for name, digest in before.items() if name != index_integrity.TIMELINE}
         state.update_one(
             {"_id": "index_integrity"},
@@ -310,10 +311,10 @@ class WriteAheadLogTests(unittest.TestCase):
     def test_repair_preserves_fields_and_explicit_policy_change_updates_them_once(self):
         self.crash("save", "commit", "existing fact")
         self.recover()
-        field_docs = list(self.store.db.field_records.find().sort("_id", 1))
+        field_docs = list(self.store.db.retrieval_chunks.find().sort("_id", 1))
         utils.INDEX_PATH.write_bytes(b"damaged")
         self.coordinator.maintain("repair-index")
-        self.assertEqual(list(self.store.db.field_records.find().sort("_id", 1)), field_docs)
+        self.assertEqual(list(self.store.db.retrieval_chunks.find().sort("_id", 1)), field_docs)
         self.assertEqual(self.coordinator._revision_doc()["value"], 1)
         with patch.object(utils, "FIELD_RECORD_DERIVATION_SIGNATURE", "test-updated-policy"):
             with self.assertRaisesRegex(RuntimeError, "rebuild-fields"):

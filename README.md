@@ -1,6 +1,6 @@
 # long-term-memory-system
 
-这是一个独立运行的长期记忆系统，使用 MongoDB 保存会话、项目经验和事实，通过标准 HTTP JSON API 提供业务能力。NiceGUI 网页客户端和 Agent 的 MCP 适配器共享同一个主程序。手动启动后保持 PowerShell 窗口运行，Agent 首次连接也可自动启动本机程序。
+这是一个独立运行的长期记忆系统，使用 MongoDB 保存会话与长期事实记忆，通过标准 HTTP JSON API 提供业务能力。NiceGUI 网页客户端和 Agent 的 MCP 适配器共享同一个主程序。手动启动后保持 PowerShell 窗口运行，Agent 首次连接也可自动启动本机程序。
 
 ```mermaid
 flowchart LR
@@ -10,11 +10,11 @@ flowchart LR
     G -->|HTTP JSON| P
     W[PowerShell 窗口 run.ps1] --> P
     C[统一配置 settings.yaml] --> P
-    P --> D[本机 MongoDB：会话、消息、项目、事实]
+    P --> D[本机 MongoDB：会话、消息、事实]
     P --> F[本地模型及 FAISS 向量文件]
 ```
 
-网页默认地址为 `http://127.0.0.1:18762`，业务后端默认地址为 `http://127.0.0.1:18761`。关闭网页或某个 Agent 的连接后，主程序继续运行。网页安装、操作和验收见 [docs/guides/frontend.md](docs/guides/frontend.md)，接口契约见 [docs/api/http-api.md](docs/api/http-api.md)，完整文档目录见 [docs/README.md](docs/README.md)。
+网页默认地址为 `http://127.0.0.1:18762`，业务后端默认地址为 `http://127.0.0.1:18761`。关闭网页或某个 Agent 的连接后，主程序继续运行。网页安装、操作和验收见 [docs/frontend.md](docs/frontend.md)，接口与检索契约见 [docs/api.md](docs/api.md)，系统架构与字段字典见 [docs/architecture.md](docs/architecture.md)，变更记录见 [docs/CHANGELOG.md](docs/CHANGELOG.md)。
 
 ## 目录结构（代码与文档分离）
 
@@ -25,13 +25,13 @@ flowchart LR
 | `mcp/` | stdio MCP 适配器 `mcp/server.py` 与工具契约 `mcp/tools.json` |
 | `tests/` | 隔离环境测试套件（入口 `tests/run.py`） |
 | `config/` | 运行配置 `config/settings.yaml` |
-| `docs/` | 全部架构文档、接口契约、使用指南、变更日志与可视化资源（索引见 [docs/README.md](docs/README.md)） |
+| `docs/` | 四份精简核心文档：[architecture.md](docs/architecture.md)、[api.md](docs/api.md)、[frontend.md](docs/frontend.md)、[CHANGELOG.md](docs/CHANGELOG.md) |
 | `benchmark/` | 独立维护的历史评测基线与 benchmark 框架 |
 | `run.ps1` | 后端启动、状态查询与停止脚本（调用 `src/application.py`） |
 
 ## 启动
 
-运行环境为 Windows x64、Python 3.10、CPU；按 `requirements.txt` 安装依赖，准备本地 embedding 模型和 MongoDB `mongod.exe`。项目负责启动和连接配置好的本机数据库，不在启动过程中下载软件。
+运行环境为 Windows x64、Python 3.10（支持 CUDA 或 CPU）；按 `requirements.txt` 安装依赖，准备本地 embedding 模型和 MongoDB `mongod.exe`。项目负责启动和连接配置好的本机数据库，不在启动过程中下载软件。
 
 ```powershell
 python -m pip install -r requirements.txt
@@ -52,9 +52,9 @@ command = "C:\\path\\to\\long-term-memory-system\\.venv\\Scripts\\python.exe"
 args = ["-u", "C:\\path\\to\\long-term-memory-system\\mcp\\server.py"]
 ```
 
-`mcp/server.py` 将五个工具映射到 `/api/v1` 下的 HTTP JSON 路由，网页请求同一套接口。`/docs` 提供交互式文档，`/openapi.json` 提供机器可读契约，`/health` 及 `/shutdown` 供生命周期命令使用。`src/application.py` 负责应用启动，`src/api_http.py` 负责 HTTP 接口，`src/memory_service.py` 提供普通业务函数，`src/mongo_store.py` 与 `src/memory_store.py` 实现存储。详细调用顺序见 [client-boundary.md](docs/architecture/client-boundary.md)，完整集合与字段说明见 [database-schema.md](docs/architecture/database-schema.md)，MCP 适配器说明见 [mcp-adapter.md](docs/guides/mcp-adapter.md)。
+`mcp/server.py` 可从任意工作目录启动，复用 `frontend/client.py` 的纯 HTTP 客户端将六个工具映射到 `/api/v1` 下的 JSON 路由，不自行加载数据库和模型；工具契约保存在 `mcp/tools.json` 并由测试自动核对与业务输入的一致性。`/docs` 提供交互式文档，`/openapi.json` 提供机器可读契约，`/health` 及 `/shutdown` 供生命周期命令使用。`src/application.py` 负责应用启动，`src/api_http.py` 负责 HTTP 接口，`src/memory_service.py` 提供普通业务函数，`src/mongo_store.py` 与 `src/memory_store.py` 实现存储。详细架构边界、集合字段字典与写入安全说明见 [docs/architecture.md](docs/architecture.md)。
 
-前端和 MCP 可通过 `MEMORY_API_URL` 指定 HTTP 或 HTTPS 服务地址及部署前缀。显式配置地址时直接连接该服务；MCP 的默认本机模式会通过 `src/app_runtime.py` 检查或尝试启动主程序。
+前端和 MCP 可通过 `MEMORY_API_URL` 指定 HTTP 或 HTTPS 服务地址及部署前缀。显式配置地址时直接连接该服务；MCP 的默认本机模式会通过 `src/app_runtime.py` 检查或尝试启动主程序（优先使用项目 `.venv`，也可通过 `MEMORY_BACKEND_PYTHON` 指定后端解释器）。
 
 ## 配置与文件
 
@@ -72,7 +72,7 @@ args = ["-u", "C:\\path\\to\\long-term-memory-system\\mcp\\server.py"]
 | `migration.artifacts_dir` | 按北京时间日期保存迁移快照、进度及核验报告 |
 | `security` | 受管理写入、MongoDB 账号权限、本机加密凭据文件 |
 
-正式配置从仓库同级的 `long-term-memory-system-data` 读取向量文件和时间线，历史备份保存在同级的 `long-term-memory-system-backups`。从旧目录名升级时，先停止后端，将原有的 `memory-rag-mcp-data` 和 `memory-rag-mcp-backups` 分别改为上述名称，然后再启动后端。
+正式配置从仓库同级的 `long-term-memory-system-data` 读取向量文件和时间线，历史备份保存在同级的 `long-term-memory-system-data-backups`。从旧目录名升级时，先停止后端，将原有的 `memory-rag-mcp-data` 和 `memory-rag-mcp-backups` 分别改为上述名称，然后再启动后端。
 
 本机 MongoDB 自动启动为单节点副本集，以便在一次事务中保存会话头、各条消息和检索切片。程序同时保留外部向量文件的写锁及重建恢复机制。数据库事务不覆盖 FAISS 文件。
 
@@ -80,25 +80,30 @@ args = ["-u", "C:\\path\\to\\long-term-memory-system\\mcp\\server.py"]
 
 ## 数据形式
 
-`conversations` 的一份文档保存会话标题、摘要、来源、标签、正文元数据和消息数。`chat_messages` 的一份文档保存一条原始消息，包括所属 `conversation_id`、顺序 `seq`、原 `message_id`、角色、正文和可选时间戳/元数据。两者按会话编号关联；不按 QA 分组。
+正式 MongoDB 数据库（默认库名 `memory_rag`）包含 5 个物理集合（原先冗余的 `memory_registry` 目录集合与历史 `eventMemId-*` 前缀均已移除）：
 
-读取指定消息使用 `conversation_id + message_id` 的联合索引，读取前后消息使用 `conversation_id + seq` 的联合索引。完整会话可按 `seq` 排序还原原来的 `raw_dialogue`。来源 `session_id` 不是库内记录主键，历史同源多记录保留、不自动合并。
+- `conversations`：主键前缀为 `convMemId-*`，保存会话标题、摘要、来源、标签、正文元数据和消息数。
+- `chat_messages`：保存单条原始消息，包括所属 `conversation_id`、顺序 `seq`、原 `message_id`、角色、正文和可选时间戳/元数据；两者按会话编号关联，不按 QA 分组。
+- `facts`：主键前缀为 `factMemId-*`，保存独立提取、需要动态高频维护的长期事实记忆，正文存储在 `content` 字段，支持 `links` 语义链接列表（不参与向量化）。
+- `retrieval_chunks`：保存由服务端自动派生的内部检索切片（内部 `memory_kind` 保留 `"field_record"`，编号保留 `fmem-*`）。
+- `_system_state`：保存存储模式版本、单调数据版本、实例 UUID、索引检查点与迁移状态。
 
-内部检索切片放在 `field_records`，`memory_registry` 保存公开记忆的编号/类型/时间，`_schema` 保存存储和迁移状态。完整字段字典见 [database-schema.md](docs/architecture/database-schema.md)。MongoDB 单文档大小限制仍适用于单条消息；超过限制会拒绝整个事务，保留原记录。
+读取指定消息使用 `conversation_id + message_id` 的联合索引，读取前后消息使用 `conversation_id + seq` 的联合索引。完整会话可按 `seq` 排序还原原来的 `raw_dialogue`。来源 `session_id` 不是库内记录主键，历史同源多记录保留、不自动合并。公开记录查询按 ID 前缀直查对应集合，混合分页使用 MongoDB `$unionWith` 聚合。完整字段字典见 [docs/architecture.md](docs/architecture.md)。MongoDB 单文档大小限制仍适用于单条消息；超过限制会拒绝整个事务，保留原记录。
 
 ## MCP 工具
 
 | 工具 | 用途 |
 | --- | --- |
 | `save_conversation` | 保存完整结构化会话与原始消息 |
+| `save_fact` | 保存独立提取、需动态维护的长期事实记忆 |
 | `update` | 按编号更新允许的字段 |
-| `search` | 向量召回并返回候选卡片、消息定位信息 |
-| `get_details_by_ids` | 读取详情、消息上下文或完整会话 |
+| `search` | 向量召回并返回候选卡片、消息定位信息；支持可选 `kind` 过滤与 `fact` 一跳 `linked_facts` 关联召回 |
+| `get_details_by_ids` | 读取详情、消息上下文或完整会话（事实始终返回完整 `content`） |
 | `delete_by_ids` | 删除记忆及相关检索切片 |
 
-具体参数由 MCP 工具列表提供。搜索和详情的完整契约见 [retrieval-api.md](docs/api/retrieval-api.md)；存储、自由查询与迁移见 [storage-access.md](docs/architecture/storage-access.md)。
+具体参数由 MCP 工具列表提供。搜索、详情与 HTTP 接口的完整契约见 [docs/api.md](docs/api.md)；存储布局、自由查询与写入边界见 [docs/architecture.md](docs/architecture.md)。
 
-`get_details_by_ids` 默认返回上下文窗口，只有 `full_dialogue=true` 才返回完整聊天。更新会话前必须获取完整正文，保留旧消息、编号、顺序及元数据；带省略标记的窗口不能直接回写。
+对于 `conversation`，`get_details_by_ids` 默认返回上下文窗口，只有 `full_dialogue=true` 才返回完整聊天。更新会话前必须获取完整正文，保留旧消息、编号、顺序及元数据；带省略标记的窗口不能直接回写。对于 `fact`，`get_details_by_ids` 始终返回完整 `content` 字段。
 
 归档 Agent 使用只读账号，自行编写 MongoDB 查询并筛选候选，无需新增专用查询 MCP 工具。保存、更新、删除仍通过既有工具，以同步检索切片与向量文件。
 
@@ -141,4 +146,4 @@ python src/application.py rebuild-fields --config config/settings.yaml
 
 `verify` 核对已登记的检查点。`repair-index` 读取数据库中现有的记录和切片，重新生成向量、行号映射及时间线。`refresh-timeline` 单独更新时间线。切片规则改变时使用 `rebuild-fields`，该命令在独立的 MongoDB 事务中重新生成切片并递增数据版本，然后重新生成派生文件。
 
-**文件权限边界：**目前主程序与 Agent 使用同一 Windows 账号。运行时检查、DPAPI 和文件哈希能限制普通调用并发现外部改动，不能阻止同账号程序故意绕过代码、解密凭据或任意写文件。要从操作系统层面限制向量文件的直接修改，需要让主程序和 MongoDB 使用独立服务账号，目录仅向该账号授予写权限，Agent/GUI 通过接口访问。这需要管理员安装服务，当前运行进程没有管理员权限，尚未配置此层隔离。详见 [写入边界设计](docs/architecture/write-boundary.md)。
+**文件权限边界：**目前主程序与 Agent 使用同一 Windows 账号。运行时检查、DPAPI 和文件哈希能限制普通调用并发现外部改动，不能阻止同账号程序故意绕过代码、解密凭据或任意写文件。要从操作系统层面限制向量文件的直接修改，需要让主程序和 MongoDB 使用独立服务账号，目录仅向该账号授予写权限，Agent/GUI 通过接口访问。这需要管理员安装服务，当前运行进程没有管理员权限，尚未配置此层隔离。详见 [docs/architecture.md](docs/architecture.md)。

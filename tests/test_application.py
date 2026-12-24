@@ -61,6 +61,7 @@ class ApplicationIntegrationTests(unittest.TestCase):
                             {t.name for t in tools},
                             {
                                 "save_conversation",
+                                "save_fact",
                                 "update",
                                 "search",
                                 "get_details_by_ids",
@@ -132,6 +133,40 @@ class ApplicationIntegrationTests(unittest.TestCase):
                         deleted = await session.call_tool("delete_by_ids", {"ids": [chat_id]})
                         self.assertFalse(deleted.isError, deleted.content)
                         self.assertEqual(deleted.structuredContent["deleted_ids"], [chat_id])
+                        fact = await session.call_tool(
+                            "save_fact",
+                            {
+                                "title": "临时事实",
+                                "short_summary": "长期事实读写验证",
+                                "content": "用户已验证 facts 独立集合读写链路。",
+                                "tags": ["fact", "test"],
+                            },
+                        )
+                        self.assertFalse(fact.isError, fact.content)
+                        fact_id = fact.structuredContent["id"]
+                        self.assertTrue(fact_id.startswith("factMemId-"))
+                        deadline = time.monotonic() + 120
+                        while True:
+                            current = status(loaded)
+                            rebuilding = (
+                                rebuild.exists()
+                                and json.loads(rebuild.read_text(encoding="utf8")).get("state") == "running"
+                            )
+                            if current and current["index_integrity"] == "ready" and not rebuilding:
+                                break
+                            if time.monotonic() > deadline:
+                                raise TimeoutError("Fact index rebuild did not complete")
+                            await asyncio.sleep(0.1)
+                        fact_detail = await session.call_tool("get_details_by_ids", {"ids": [fact_id]})
+                        self.assertFalse(fact_detail.isError, fact_detail.content)
+                        self.assertEqual(fact_detail.structuredContent["records"][0]["memory_kind"], "fact")
+                        self.assertEqual(
+                            fact_detail.structuredContent["records"][0]["content"],
+                            "用户已验证 facts 独立集合读写链路。",
+                        )
+                        fact_del = await session.call_tool("delete_by_ids", {"ids": [fact_id]})
+                        self.assertFalse(fact_del.isError, fact_del.content)
+                        self.assertEqual(fact_del.structuredContent["deleted_ids"], [fact_id])
                     after_disconnect = status(loaded)
                     log_path = directory / "app" / "application.log"
                     self.assertIsNotNone(

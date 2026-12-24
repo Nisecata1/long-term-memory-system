@@ -135,19 +135,23 @@ def inspect_database() -> None:
         embeddings = np.load(handle, allow_pickle=False)
     index = faiss.read_index(str(utils.INDEX_PATH))
     with utils.get_sqlite_connection() as connection:
-        field_record_count = int(connection.execute("SELECT COUNT(*) FROM field_records").fetchone()[0])
+        public_ids = [
+            str(row[0]) for row in connection.execute("SELECT id FROM public_memory_view ORDER BY id").fetchall()
+        ]
+        field_record_count = int(connection.execute("SELECT COUNT(*) FROM retrieval_chunks").fetchone()[0])
         orphan_field_record_count = int(
             connection.execute(
                 """
                 SELECT COUNT(*)
-                FROM field_records AS fields
-                LEFT JOIN memory_registry AS registry ON registry.id = fields.source_memory_id
+                FROM retrieval_chunks AS fields
+                LEFT JOIN public_memory_view AS registry ON registry.id = fields.source_memory_id
                 WHERE registry.id IS NULL
                 """
             ).fetchone()[0]
         )
     result = {
         "ids": utils.fetch_ordered_store_entry_ids(),
+        "public_ids": public_ids,
         "meta_ids": meta.get("row_to_id", []),
         "npy_shape": list(embeddings.shape),
         "faiss_ntotal": int(index.ntotal),

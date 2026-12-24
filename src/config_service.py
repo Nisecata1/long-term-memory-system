@@ -36,7 +36,7 @@ INDEX_SETTINGS = (
     "retrieval.field_candidates",
     "retrieval.field_labels",
 )
-RESEGMENT = set(INDEX_SETTINGS[:3])
+RESEGMENT = set(INDEX_SETTINGS[:4])
 NEXT_USE = {"server.name": "next_connection", "migration.artifacts_dir": "next_migration"}
 
 

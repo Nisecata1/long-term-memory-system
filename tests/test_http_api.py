@@ -320,13 +320,111 @@ class HTTPAPITests(unittest.TestCase):
         definitions = json.loads(
             (Path(__file__).resolve().parents[1] / "mcp/tools.json").read_text(encoding="utf-8")
         )
-        self.assertEqual(len(definitions), 5)
+        self.assertEqual(len(definitions), 6)
         for definition in definitions:
             actual = request_model(getattr(service, definition["name"])).model_json_schema()
             self.assertEqual(set(actual["properties"]), set(definition["inputSchema"]["properties"]))
             self.assertEqual(actual["properties"], definition["inputSchema"]["properties"])
             self.assertEqual(actual.get("$defs"), definition["inputSchema"].get("$defs"))
             self.assertEqual(actual.get("required", []), definition["inputSchema"].get("required", []))
+
+    def test_fact_http_crud_and_mixed_listing(self):
+        conv_id = self.conversation("HTTP 混排会话")
+        fact_saved = self.write(
+            "facts",
+            {
+                "title": "HTTP 事实",
+                "short_summary": "长期事实 HTTP 验证",
+                "content": "独立 facts 集合通过 HTTP API 写入。",
+                "tags": ["HTTP", "事实"],
+            },
+        )
+        fact_id = fact_saved["id"]
+        self.assertTrue(fact_id.startswith("factMemId-"))
+        self.assertEqual(self.client.get("/api/v1/memories").json()["total"], 2)
+        only_facts = self.client.get("/api/v1/memories", params={"kind": "fact"}).json()
+        self.assertEqual(only_facts["total"], 1)
+        self.assertEqual(only_facts["items"][0]["id"], fact_id)
+        detail = self.client.get("/api/v1/memories/" + fact_id).json()
+        self.assertEqual(detail["record"]["memory_kind"], "fact")
+        self.assertEqual(detail["record"]["content"], "独立 facts 集合通过 HTTP API 写入。")
+        self.assertEqual(len(detail["record_hash"]), 64)
+        updated = self.client.patch(
+            "/api/v1/memories/" + fact_id,
+            json={"changes": {"content": "已更新的事实正文"}, "expected_record_hash": detail["record_hash"]},
+        )
+        self.assertEqual(updated.status_code, 200, updated.text)
+        self.assertEqual(
+            self.client.get("/api/v1/memories/" + fact_id).json()["record"]["content"],
+            "已更新的事实正文",
+        )
+        hits = self.client.post("/api/v1/search", json={"query": "已更新的事实正文"}).json()["results"]
+        self.assertEqual(hits[0]["id"], fact_id)
+        self.assertEqual(hits[0]["links"], [])
+
+        linked_saved = self.write(
+            "facts",
+            {
+                "title": "关联事实",
+                "short_summary": "被语义链接引用的事实",
+                "content": "另一条完全不同主题的关联内容。",
+                "tags": ["关联"],
+            },
+        )
+        linked_id = linked_saved["id"]
+        dangling_id = "factMemId-deleted9999"
+        detail = self.client.get("/api/v1/memories/" + fact_id).json()
+        before_links_patch = len(self.embedder.texts)
+        patched_links = self.client.patch(
+            "/api/v1/memories/" + fact_id,
+            json={
+                "changes": {"links": [linked_id, fact_id, dangling_id, linked_id]},
+                "expected_record_hash": detail["record_hash"],
+            },
+        )
+        self.assertEqual(patched_links.status_code, 200, patched_links.text)
+        self.wait_for_index()
+        self.assertEqual(len(self.embedder.texts), before_links_patch)
+        listed_facts = self.client.get("/api/v1/memories", params={"kind": "fact"}).json()["items"]
+        listed_main = next(item for item in listed_facts if item["id"] == fact_id)
+        self.assertEqual(listed_main["links"], [linked_id, dangling_id])
+        listed_convs = self.client.get("/api/v1/memories", params={"kind": "conversation"}).json()["items"]
+        self.assertTrue(all("links" not in item for item in listed_convs))
+
+        default_resp = self.client.post("/api/v1/search", json={"query": "已更新的事实正文"}).json()
+        self.assertIsNone(default_resp["kind"])
+        fact_resp = self.client.post(
+            "/api/v1/search",
+            json={"query": "已更新的事实正文", "top_k": 1, "kind": "fact"},
+        ).json()
+        self.assertEqual(fact_resp["kind"], "fact")
+        self.assertEqual([item["id"] for item in fact_resp["results"]], [fact_id])
+        self.assertEqual(fact_resp["results"][0]["links"], [linked_id, dangling_id])
+        self.assertEqual([item["id"] for item in fact_resp["linked_facts"]], [linked_id])
+        self.assertEqual(fact_resp["linked_facts"][0]["linked_from"], [fact_id])
+
+        both_direct = self.client.post(
+            "/api/v1/search",
+            json={"query": "已更新的事实正文", "top_k": 5, "kind": "fact"},
+        ).json()
+        direct_ids = {item["id"] for item in both_direct["results"]}
+        self.assertTrue(all(item["id"] not in direct_ids for item in both_direct["linked_facts"]))
+
+        conv_resp = self.client.post(
+            "/api/v1/search",
+            json={"query": "已更新的事实正文", "top_k": 5, "kind": "conversation"},
+        ).json()
+        self.assertEqual(conv_resp["kind"], "conversation")
+        self.assertTrue(all(item["memory_kind"] == "conversation" for item in conv_resp["results"]))
+        self.assertEqual(conv_resp["linked_facts"], [])
+
+        invalid_resp = self.client.post("/api/v1/search", json={"query": "test", "kind": "unknown"})
+        self.assertEqual(invalid_resp.status_code, 422)
+
+        self.assertEqual(self.client.delete("/api/v1/memories/" + linked_id).status_code, 200)
+        self.assertEqual(self.client.delete("/api/v1/memories/" + fact_id).status_code, 200)
+        self.assertEqual(self.client.delete("/api/v1/memories/" + conv_id).status_code, 200)
+        self.assertEqual(self.client.get("/api/v1/memories").json()["total"], 0)
 
 
 if __name__ == "__main__":

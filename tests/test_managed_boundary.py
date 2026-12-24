@@ -152,7 +152,7 @@ class ManagedBoundaryTests(unittest.TestCase):
                                 )
                             self.assertEqual(denied.exception.code, 13)
                             with self.assertRaises(OperationFailure):
-                                reader[name].field_records.delete_many({})
+                                reader[name].retrieval_chunks.delete_many({})
                         with MongoClient(uri) as anonymous:
                             with self.assertRaises(OperationFailure):
                                 anonymous[name].conversations.find_one({})
@@ -187,7 +187,7 @@ class ManagedBoundaryTests(unittest.TestCase):
                         with MongoClient(uri, **app_security.mongo_client_options(config, "admin")) as admin:
                             nonlocal mongo_pid
                             mongo_pid = admin.admin.command("serverStatus")["pid"]
-                            admin[name]["_schema"].update_one(
+                            admin[name]["_system_state"].update_one(
                                 {"_id": "index_integrity"}, {"$set": {"status": "pending"}}
                             )
                         interrupted = await client.call_tool("search", {"query": "权限测试"})

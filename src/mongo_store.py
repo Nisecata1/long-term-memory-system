@@ -15,7 +15,15 @@ from pymongo.read_concern import ReadConcern
 from pymongo.write_concern import WriteConcern
 
 from memory_domain import assemble_dialogue_context, plan_dialogue_context
-from memory_store import DETAIL_COLUMNS_BY_MEMORY_KIND, DETAIL_TABLE_BY_MEMORY_KIND, StorePolicy
+from memory_store import (
+    CHAT_MESSAGES_COLLECTION,
+    DETAIL_COLUMNS_BY_MEMORY_KIND,
+    DETAIL_MEMORY_KIND_BY_ID_PREFIX,
+    DETAIL_TABLE_BY_MEMORY_KIND,
+    RETRIEVAL_CHUNKS_COLLECTION,
+    SYSTEM_STATE_COLLECTION,
+    StorePolicy,
+)
 from record_codec import RecordCodec
 
 _CLIENTS: dict[tuple[str, tuple[tuple[str, Any], ...]], MongoClient[Any]] = {}
@@ -61,7 +69,11 @@ class MongoMemoryStore(RecordCodec):
         self.allow_incomplete_migration = allow_incomplete_migration
 
     def existing_memory_kinds(self) -> set[str]:
-        return set(self.db.memory_registry.distinct("memory_kind"))
+        return {
+            kind
+            for kind, collection_name in DETAIL_TABLE_BY_MEMORY_KIND.items()
+            if self.db[collection_name].find_one({}, {"_id": 1}) is not None
+        }
 
     def ensure_store_ready(self) -> None:
         if self._ready:
@@ -71,11 +83,10 @@ class MongoMemoryStore(RecordCodec):
         if not hello.get("setName"):
             raise RuntimeError("MongoDB must run as a replica set to preserve multi-document transactions.")
         for name in [
-            "memory_registry",
             *DETAIL_TABLE_BY_MEMORY_KIND.values(),
-            "field_records",
-            "chat_messages",
-            "_schema",
+            RETRIEVAL_CHUNKS_COLLECTION,
+            CHAT_MESSAGES_COLLECTION,
+            SYSTEM_STATE_COLLECTION,
         ]:
             if name not in self.db.list_collection_names():
                 try:
@@ -83,22 +94,28 @@ class MongoMemoryStore(RecordCodec):
                 except Exception:
                     if name not in self.db.list_collection_names():
                         raise
-        current = self.db["_schema"].find_one({"_id": "schema"})
+        current = self.db[SYSTEM_STATE_COLLECTION].find_one({"_id": "schema"})
         if current and current.get("version") != 1:
             raise RuntimeError("Unsupported MongoDB storage schema")
-        migration = self.db["_schema"].find_one({"_id": "migration"})
+        migration = self.db[SYSTEM_STATE_COLLECTION].find_one({"_id": "migration"})
         if migration and migration.get("status") != "complete" and not self.allow_incomplete_migration:
             raise RuntimeError(
                 "This database has an unfinished migration; resume and verify it before serving requests."
             )
-        self.db.memory_registry.create_index(ORDER)
-        self.db.memory_registry.create_index("memory_kind")
-        self.db.chat_messages.create_index([("conversation_id", 1), ("message_id", 1)], unique=True)
-        self.db.chat_messages.create_index([("conversation_id", 1), ("seq", 1)], unique=True)
+        self.db.conversations.create_index(ORDER)
         self.db.conversations.create_index("session_id")
-        self.db.field_records.create_index([("source_memory_id", 1), ("source_field_name", 1)])
-        self.db.field_records.create_index(ORDER)
-        self.db["_schema"].update_one({"_id": "schema"}, {"$setOnInsert": {"version": 1}}, upsert=True)
+        self.db.facts.create_index(ORDER)
+        self.db[CHAT_MESSAGES_COLLECTION].create_index(
+            [("conversation_id", 1), ("message_id", 1)], unique=True
+        )
+        self.db[CHAT_MESSAGES_COLLECTION].create_index([("conversation_id", 1), ("seq", 1)], unique=True)
+        self.db[RETRIEVAL_CHUNKS_COLLECTION].create_index(
+            [("source_memory_id", 1), ("source_field_name", 1)]
+        )
+        self.db[RETRIEVAL_CHUNKS_COLLECTION].create_index(ORDER)
+        self.db[SYSTEM_STATE_COLLECTION].update_one(
+            {"_id": "schema"}, {"$setOnInsert": {"version": 1}}, upsert=True
+        )
         self._ready = True
 
     ensure_sqlite_store_ready = ensure_store_ready
@@ -120,7 +137,7 @@ class MongoMemoryStore(RecordCodec):
             transaction = MongoTransaction(session)
             yield transaction
             if transaction.dirty:
-                schema = self.db["_schema"]
+                schema = self.db[SYSTEM_STATE_COLLECTION]
                 revision_filter: dict[str, Any] = {"_id": "store_revision"}
                 increment: dict[str, Any] = {"$inc": {"value": 1}}
                 if operation_id is not None:
@@ -166,7 +183,7 @@ class MongoMemoryStore(RecordCodec):
     def _document(self, entry: dict[str, Any]) -> dict[str, Any]:
         row = self.build_sqlite_entry_row(entry)
         doc = {"_id": row.pop("id"), **row}
-        for key in ("tags", "source_paths", "retrieval_fields"):
+        for key in ("tags", "source_paths", "retrieval_fields", "links"):
             raw = doc.pop(key + "_json", None)
             if raw is not None:
                 doc[key] = json.loads(raw)
@@ -177,7 +194,7 @@ class MongoMemoryStore(RecordCodec):
 
     def _row(self, doc: dict[str, Any], *, dialogue: bool = False, session: Any = None) -> dict[str, Any]:
         row = {"id": doc["_id"], **{k: v for k, v in doc.items() if k != "_id"}}
-        for key in ("tags", "source_paths", "retrieval_fields"):
+        for key in ("tags", "source_paths", "retrieval_fields", "links"):
             row[key + "_json"] = row.pop(key, [])
         if row.get("memory_kind") == "field_record":
             row["source_field_value_json"] = json.dumps(
@@ -220,7 +237,7 @@ class MongoMemoryStore(RecordCodec):
         for doc in fields:
             self._check_size(doc)
         if fields:
-            self.db.field_records.bulk_write(
+            self.db[RETRIEVAL_CHUNKS_COLLECTION].bulk_write(
                 [ReplaceOne({"_id": d["_id"]}, d, upsert=True) for d in fields], session=session
             )
         for entry in entries:
@@ -251,13 +268,11 @@ class MongoMemoryStore(RecordCodec):
                 else:
                     doc["legacy_raw_dialogue"] = raw or ""
                     doc["message_count"] = 0
-                self.db.chat_messages.delete_many({"conversation_id": doc["_id"]}, session=session)
+                self.db[CHAT_MESSAGES_COLLECTION].delete_many({"conversation_id": doc["_id"]}, session=session)
                 if message_docs:
-                    self.db.chat_messages.insert_many(message_docs, ordered=True, session=session)
+                    self.db[CHAT_MESSAGES_COLLECTION].insert_many(message_docs, ordered=True, session=session)
             self._check_size(doc)
             collection.replace_one({"_id": doc["_id"]}, doc, upsert=True, session=session)
-            registry = {k: doc[k] for k in ("_id", "memory_kind", "created_at", "updated_at")}
-            self.db.memory_registry.replace_one({"_id": doc["_id"]}, registry, upsert=True, session=session)
 
     def upsert_field_record_rows(self, entries: list[dict[str, Any]], connection: Any) -> None:
         self.upsert_store_entries(entries, connection)
@@ -265,12 +280,31 @@ class MongoMemoryStore(RecordCodec):
     def upsert_public_memory_details(self, entries: list[dict[str, Any]], connection: Any) -> None:
         self.upsert_store_entries(entries, connection)
 
+    @staticmethod
+    def resolve_memory_kind_from_record_id(record_id: str) -> str | None:
+        normalized_record_id = str(record_id or "").strip()
+        for id_prefix, memory_kind in DETAIL_MEMORY_KIND_BY_ID_PREFIX:
+            if normalized_record_id.startswith(id_prefix):
+                return memory_kind
+        return None
+
     def _public_docs(self, ids: list[str], session: Any = None) -> dict[str, dict[str, Any]]:
-        ids_by_kind: dict[str, list[str]] = {}
-        for r in self.db.memory_registry.find({"_id": {"$in": ids}}, session=session):
-            ids_by_kind.setdefault(r["memory_kind"], []).append(r["_id"])
+        if not ids:
+            return {}
+        ids_by_kind: dict[str, list[str]] = {kind: [] for kind in DETAIL_TABLE_BY_MEMORY_KIND}
+        for record_id in ids:
+            if record_id.startswith("fmem-"):
+                continue
+            resolved_kind = self.resolve_memory_kind_from_record_id(record_id)
+            if resolved_kind is not None and resolved_kind in ids_by_kind:
+                ids_by_kind[resolved_kind].append(record_id)
+            else:
+                for kind_ids in ids_by_kind.values():
+                    kind_ids.append(record_id)
         result: dict[str, dict[str, Any]] = {}
         for kind, batch in ids_by_kind.items():
+            if not batch:
+                continue
             for doc in self.db[DETAIL_TABLE_BY_MEMORY_KIND[kind]].find(
                 {"_id": {"$in": batch}}, session=session
             ):
@@ -312,7 +346,9 @@ class MongoMemoryStore(RecordCodec):
         ids = self.policy.normalize_record_ids(record_ids) if record_ids else []
         docs = {
             d["_id"]: d
-            for d in self.db.field_records.find({"_id": {"$in": ids}}, session=_session(connection))
+            for d in self.db[RETRIEVAL_CHUNKS_COLLECTION].find(
+                {"_id": {"$in": ids}}, session=_session(connection)
+            )
         }
         return [self._entry(docs[i]) for i in ids if i in docs]
 
@@ -427,9 +463,8 @@ class MongoMemoryStore(RecordCodec):
         session = _session(connection)
         for name in DETAIL_TABLE_BY_MEMORY_KIND.values():
             self.db[name].delete_many({"_id": {"$in": ids}}, session=session)
-        self.db.memory_registry.delete_many({"_id": {"$in": ids}}, session=session)
-        self.db.chat_messages.delete_many({"conversation_id": {"$in": ids}}, session=session)
-        self.db.field_records.delete_many({"_id": {"$in": ids}}, session=session)
+        self.db[CHAT_MESSAGES_COLLECTION].delete_many({"conversation_id": {"$in": ids}}, session=session)
+        self.db[RETRIEVAL_CHUNKS_COLLECTION].delete_many({"_id": {"$in": ids}}, session=session)
 
     def delete_field_records_by_source_ids(self, source_ids: list[str], connection: Any = None) -> None:
         if connection is None:
@@ -438,7 +473,7 @@ class MongoMemoryStore(RecordCodec):
                 return
         self._mark_dirty(connection)
         self.ensure_store_ready()
-        self.db.field_records.delete_many(
+        self.db[RETRIEVAL_CHUNKS_COLLECTION].delete_many(
             {"source_memory_id": {"$in": list(source_ids)}}, session=_session(connection)
         )
 
@@ -454,7 +489,7 @@ class MongoMemoryStore(RecordCodec):
                 return
         self._mark_dirty(connection)
         self.ensure_store_ready()
-        self.db.field_records.delete_many(
+        self.db[RETRIEVAL_CHUNKS_COLLECTION].delete_many(
             {"source_memory_id": source_memory_id, "source_field_name": {"$in": list(field_names)}},
             session=_session(connection),
         )
@@ -467,7 +502,7 @@ class MongoMemoryStore(RecordCodec):
     ) -> list[str]:
         return [
             d["_id"]
-            for d in self.db.field_records.find(
+            for d in self.db[RETRIEVAL_CHUNKS_COLLECTION].find(
                 {"source_memory_id": source_memory_id, "source_field_name": {"$in": list(field_names)}},
                 {"_id": 1},
                 session=_session(connection),
@@ -478,13 +513,13 @@ class MongoMemoryStore(RecordCodec):
         entries = self.fetch_public_memory_entries_by_ids(sorted(source_ids))
         entries.extend(
             self._entry(d)
-            for d in self.db.field_records.find({"source_memory_id": {"$in": list(source_ids)}})
+            for d in self.db[RETRIEVAL_CHUNKS_COLLECTION].find({"source_memory_id": {"$in": list(source_ids)}})
         )
         return self.policy.sort_entries(entries)
 
     def count_public_store_entries(self) -> int:
         self.ensure_store_ready()
-        return int(self.db.memory_registry.count_documents({}))
+        return sum(int(self.db[name].count_documents({})) for name in DETAIL_TABLE_BY_MEMORY_KIND.values())
 
     def list_public_entries(
         self,
@@ -495,43 +530,52 @@ class MongoMemoryStore(RecordCodec):
         page_size: int = 20,
     ) -> dict[str, Any]:
         self.ensure_store_ready()
-        pipeline: list[dict[str, Any]] = []
+        if kind and kind not in DETAIL_TABLE_BY_MEMORY_KIND:
+            return {"items": [], "total": 0, "page": page, "page_size": page_size}
+        fields = {
+            "_id": 1,
+            "memory_kind": 1,
+            "created_at": 1,
+            "updated_at": 1,
+            "title": 1,
+            "short_summary": 1,
+            "tags": 1,
+            "links": 1,
+            "source_paths": 1,
+            "message_count": 1,
+        }
+        pipeline: list[dict[str, Any]] = [{"$project": fields}]
         if kind:
-            pipeline.append({"$match": {"memory_kind": kind}})
-        fields = {name: 1 for name in ("title", "short_summary", "tags", "source_paths", "message_count")}
-        aliases = []
-        for memory_kind, collection in DETAIL_TABLE_BY_MEMORY_KIND.items():
-            alias = "detail_" + memory_kind
-            aliases.append("$" + alias)
-            pipeline.append(
-                {
-                    "$lookup": {
-                        "from": collection,
-                        "localField": "_id",
-                        "foreignField": "_id",
-                        "pipeline": [{"$project": fields}],
-                        "as": alias,
-                    }
-                }
-            )
-        pipeline.append({"$set": {"detail": {"$arrayElemAt": [{"$concatArrays": aliases}, 0]}}})
+            source_collection = self.db[DETAIL_TABLE_BY_MEMORY_KIND[kind]]
+        else:
+            collections = list(DETAIL_TABLE_BY_MEMORY_KIND.values())
+            source_collection = self.db[collections[0]]
+            for extra_collection in collections[1:]:
+                pipeline.append(
+                    {"$unionWith": {"coll": extra_collection, "pipeline": [{"$project": fields}]}}
+                )
         if keyword.strip():
             regex = {"$regex": re.escape(keyword.strip()), "$options": "i"}
-            pipeline.append(
-                {
-                    "$match": {
-                        "$or": [{"detail." + field: regex} for field in ("title", "short_summary", "tags")]
-                    }
-                }
-            )
-        projection = {"_id": 0, "id": "$_id", "memory_kind": 1, "created_at": 1, "updated_at": 1}
-        projection.update(
-            {
-                name: {"$ifNull": ["$detail." + name, [] if name in ("tags", "source_paths") else ""]}
-                for name in fields
-                if name != "_id"
-            }
-        )
+            pipeline.append({"$match": {"$or": [{field: regex} for field in ("title", "short_summary", "tags")]}})
+        projection = {
+            "_id": 0,
+            "id": "$_id",
+            "memory_kind": 1,
+            "created_at": 1,
+            "updated_at": 1,
+            "title": {"$ifNull": ["$title", ""]},
+            "short_summary": {"$ifNull": ["$short_summary", ""]},
+            "tags": {"$ifNull": ["$tags", []]},
+            "links": {
+                "$cond": [
+                    {"$eq": ["$memory_kind", "fact"]},
+                    {"$ifNull": ["$links", []]},
+                    "$$REMOVE",
+                ]
+            },
+            "source_paths": {"$ifNull": ["$source_paths", []]},
+            "message_count": {"$ifNull": ["$message_count", "$$REMOVE"]},
+        }
         pipeline.append(
             {
                 "$facet": {
@@ -545,7 +589,7 @@ class MongoMemoryStore(RecordCodec):
                 }
             }
         )
-        result = next(self.db.memory_registry.aggregate(pipeline))
+        result = next(source_collection.aggregate(pipeline))
         return {
             "items": result["items"],
             "total": result["count"][0]["total"] if result["count"] else 0,
@@ -565,6 +609,26 @@ class MongoMemoryStore(RecordCodec):
         for start in range(0, len(ids), size):
             yield ids[start : start + size]
 
+    def _ordered_public_id_batches(
+        self,
+        batch_size: int = 200,
+        *,
+        session: Any = None,
+    ) -> Iterator[list[str]]:
+        size = max(1, int(batch_size or 200))
+        rows: list[dict[str, Any]] = []
+        for name in DETAIL_TABLE_BY_MEMORY_KIND.values():
+            rows.extend(
+                self.db[name].find({}, {"_id": 1, "updated_at": 1, "created_at": 1}, session=session).sort(ORDER)
+            )
+        rows.sort(
+            key=lambda doc: (str(doc.get("updated_at", "")), str(doc.get("created_at", "")), str(doc["_id"])),
+            reverse=True,
+        )
+        ids = [row["_id"] for row in rows]
+        for start in range(0, len(ids), size):
+            yield ids[start : start + size]
+
     def _public_batches(
         self,
         batch_size: int = 200,
@@ -572,12 +636,12 @@ class MongoMemoryStore(RecordCodec):
         dialogue: bool = False,
         session: Any = None,
     ) -> Iterator[list[dict[str, Any]]]:
-        for ids in self._ordered_id_batches(self.db.memory_registry, batch_size, session=session):
+        for ids in self._ordered_public_id_batches(batch_size, session=session):
             yield self._public_entries(ids, dialogue=dialogue, session=session)
 
     def _field_batches(self, batch_size: int = 200) -> Iterator[list[dict[str, Any]]]:
-        for ids in self._ordered_id_batches(self.db.field_records, batch_size):
-            docs = {d["_id"]: d for d in self.db.field_records.find({"_id": {"$in": ids}})}
+        for ids in self._ordered_id_batches(self.db[RETRIEVAL_CHUNKS_COLLECTION], batch_size):
+            docs = {d["_id"]: d for d in self.db[RETRIEVAL_CHUNKS_COLLECTION].find({"_id": {"$in": ids}})}
             yield [self._entry(docs[i]) for i in ids if i in docs]
 
     def iter_public_entries_for_timeline(self, batch_size: int = 200) -> Iterator[list[dict[str, Any]]]:
@@ -612,7 +676,16 @@ class MongoMemoryStore(RecordCodec):
         self.ensure_store_ready()
         if limit <= 0:
             return []
-        ids = [r["_id"] for r in self.db.memory_registry.find({}).sort(ORDER).limit(limit)]
+        candidates: list[dict[str, Any]] = []
+        for name in DETAIL_TABLE_BY_MEMORY_KIND.values():
+            candidates.extend(
+                self.db[name].find({}, {"_id": 1, "updated_at": 1, "created_at": 1}).sort(ORDER).limit(limit)
+            )
+        candidates.sort(
+            key=lambda doc: (str(doc.get("updated_at", "")), str(doc.get("created_at", "")), str(doc["_id"])),
+            reverse=True,
+        )
+        ids = [r["_id"] for r in candidates[:limit]]
         return [
             {k: e[k] for k in ("id", "memory_kind", "created_at", "updated_at", "title")}
             for e in self._public_entries(ids)
@@ -637,7 +710,8 @@ class MongoMemoryStore(RecordCodec):
             yield batch
 
     def iter_index_entries_in_batches(self, batch_size: int = 200) -> Iterator[list[dict[str, Any]]]:
-        yield from self._iter_entries(batch_size, False)
+        self.ensure_store_ready()
+        yield from self._field_batches(max(1, int(batch_size or 200)))
 
     def iter_store_entries_in_batches(self, batch_size: int = 200) -> Iterator[list[dict[str, Any]]]:
         yield from self._iter_entries(batch_size, True)
@@ -656,4 +730,4 @@ class MongoMemoryStore(RecordCodec):
 
     def clear_field_records(self, connection: Any) -> None:
         self._mark_dirty(connection)
-        self.db.field_records.delete_many({}, session=_session(connection))
+        self.db[RETRIEVAL_CHUNKS_COLLECTION].delete_many({}, session=_session(connection))

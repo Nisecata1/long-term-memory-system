@@ -112,6 +112,18 @@ class RecordCodec:
                 "source_paths_json": self.dump_json_string_list(entry.get("source_paths")),
                 "retrieval_fields_json": self.dump_json_string_list(entry.get("retrieval_fields")),
             }
+        if normalized_memory_kind == "fact":
+            return {
+                **base_row,
+                "title": str(entry.get("title") or ""),
+                "short_summary": str(entry.get("short_summary") or ""),
+                "content": str(entry.get("content") or ""),
+                "reference_doc_path": str(entry.get("reference_doc_path") or ""),
+                "tags_json": self.dump_json_string_list(entry.get("tags")),
+                "links_json": self.dump_json_string_list(entry.get("links")),
+                "source_paths_json": self.dump_json_string_list(entry.get("source_paths")),
+                "retrieval_fields_json": self.dump_json_string_list(entry.get("retrieval_fields")),
+            }
         if normalized_memory_kind == "field_record":
             normalized_source_field_name = str(entry.get("source_field_name") or "").strip()
             field_value = self.resolve_field_record_value(entry, normalized_source_field_name)
@@ -148,6 +160,7 @@ class RecordCodec:
                 **common_entry,
                 "title": "",
                 "short_summary": "",
+                "content": "",
                 "raw_dialogue": "",
                 "reference_doc_path": field_value if source_field_name == "reference_doc_path" else "",
                 "source_memory_id": str(row_data.get("source_memory_id") or "").strip(),
@@ -155,6 +168,7 @@ class RecordCodec:
                 "tags": (
                     list(field_value) if source_field_name == "tags" and isinstance(field_value, list) else []
                 ),
+                "links": [],
                 "source_paths": [],
                 "retrieval_fields": [source_field_name] if source_field_name else [],
                 "source_field_value_text": str(row_data.get("source_field_value_text") or ""),
@@ -167,6 +181,7 @@ class RecordCodec:
             **common_entry,
             "title": normalized_title,
             "short_summary": normalized_short_summary,
+            "content": str(row_data.get("content") or "") if normalized_memory_kind == "fact" else "",
             "raw_dialogue": (
                 self.load_raw_dialogue(row_data.get("raw_dialogue"))
                 if normalized_memory_kind == "conversation" and include_dialogue
@@ -176,6 +191,11 @@ class RecordCodec:
             "source_memory_id": "",
             "source_field_name": "",
             "tags": self.load_json_string_list(row_data.get("tags_json")),
+            "links": (
+                self.load_json_string_list(row_data.get("links_json"))
+                if normalized_memory_kind == "fact"
+                else []
+            ),
             "source_paths": self.load_json_string_list(row_data.get("source_paths_json")),
             "retrieval_fields": self.load_json_string_list(row_data.get("retrieval_fields_json")),
         }
@@ -191,6 +211,8 @@ class RecordCodec:
         for field_name, value in row_data.items():
             if field_name == "tags_json":
                 record["tags"] = self.load_json_string_list(value)
+            elif field_name == "links_json":
+                record["links"] = self.load_json_string_list(value)
             elif field_name == "source_paths_json":
                 record["source_paths"] = self.load_json_string_list(value)
             elif field_name == "raw_dialogue" and record["memory_kind"] == "conversation":

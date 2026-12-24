@@ -15,6 +15,7 @@ from pymongo.read_concern import ReadConcern
 from pymongo.read_preferences import ReadPreference
 from pymongo.write_concern import WriteConcern
 
+from memory_store import SYSTEM_STATE_COLLECTION
 from write_ahead_log import (
     WriteAheadLog,
     durable_remove,
@@ -24,7 +25,7 @@ from write_ahead_log import (
     writing,
 )
 
-WRITE_TOOLS = {"save_conversation", "update", "delete_by_ids"}
+WRITE_TOOLS = {"save_conversation", "save_fact", "update", "delete_by_ids"}
 FILE_OPERATIONS = {"repair-index", "refresh-timeline"}
 CHECKPOINT = {"_id": "index_integrity"}
 TIMELINE = "timeline.md"
@@ -36,7 +37,7 @@ class IndexCoordinator:
         self.utils = utils
         self.lock = operation_lock
         self.store = utils.get_memory_store()
-        self.state = self.store.db["_schema"].with_options(
+        self.state = self.store.db[SYSTEM_STATE_COLLECTION].with_options(
             read_concern=ReadConcern("majority"),
             read_preference=ReadPreference.PRIMARY,
             write_concern=WriteConcern("majority", j=True),

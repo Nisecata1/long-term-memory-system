@@ -26,6 +26,7 @@ embedding:
 memory:
   kind_values:
   - conversation
+  - fact
   - field_record
 summary:
   tag_fallback_limit: 6
@@ -41,23 +42,10 @@ retrieval:
   field_candidates:
   - title
   - short_summary
-  - problem_background
-  - analysis
-  - action_steps
-  - validation_result
-  - tags
-  - reference_doc_path
   field_labels:
     title: 标题
     short_summary: 简短摘要
-    overview_summary: 项目概述
-    problem_background: 问题背景
-    analysis: 分析
-    action_steps: 步骤
-    validation_result: 验证结果
-    detailed_summary: 详细总结
-    tags: 标签
-    reference_doc_path: 参考文档
+    content: 内容
 results:
   returnMessageNum: 10
   search_fields:

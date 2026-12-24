@@ -19,6 +19,11 @@ from runtime_config import (
     CHAT_DIALOGUE_ROLES,
     CHAT_DIALOGUE_SCHEMA_VERSION,
     CONVERSATION_DIALOGUE_FIELD_NAME,
+    CONVERSATION_FIELD_RECORD_CANDIDATE_FIELDS,
+    CONVERSATION_UPDATE_ALLOWED_FIELDS,
+    FACT_FIELD_RECORD_CANDIDATE_FIELDS,
+    FACT_RETRIEVAL_FIELD_CANDIDATES,
+    FACT_UPDATE_ALLOWED_FIELDS,
     FIELD_RECORD_CANDIDATE_FIELDS,
     SUPPORTED_FIELD_RECORD_SOURCE_FIELDS,
     UPDATE_ALLOWED_FIELDS,
@@ -135,9 +140,18 @@ def coerce_source_path_list_input(value: Any) -> Any:
     return value
 
 
+def coerce_link_list_input(value: Any) -> Any:
+    return coerce_tag_list_input(value)
+
+
 TagListInput = Annotated[
     list[str] | None,
     BeforeValidator(coerce_tag_list_input),
+]
+
+LinkListInput = Annotated[
+    list[str] | None,
+    BeforeValidator(coerce_link_list_input),
 ]
 
 SourcePathListInput = Annotated[
@@ -148,6 +162,25 @@ SourcePathListInput = Annotated[
 
 def normalize_list(values: list[str] | None) -> list[str]:
     return memory_domain.normalize_list(values)
+
+
+def normalize_links(values: list[str] | None, *, exclude_id: str | None = None) -> list[str]:
+    normalized_exclude = str(exclude_id or "").strip()
+    result: list[str] = []
+    seen: set[str] = set()
+    for raw_item in list(values or []):
+        item = str(raw_item or "").strip()
+        if not item:
+            continue
+        if item.startswith("fmem-"):
+            raise ValueError(f"links must not contain internal field_record id: {item}")
+        if normalized_exclude and item == normalized_exclude:
+            continue
+        if item in seen:
+            continue
+        seen.add(item)
+        result.append(item)
+    return result
 
 
 def normalize_source_paths(values: list[str] | None) -> list[str]:
@@ -177,7 +210,7 @@ def resolve_record_timestamp(value: str | None, fallback: str | None = None) -> 
 def normalize_memory_kind(value: str | None) -> StoredMemoryKind:
     normalized = collapse_text(value)
     if normalized not in _facade_attr("MEMORY_KIND_VALUES"):
-        raise ValueError("memory_kind must be one of 'conversation' or 'field_record'")
+        raise ValueError("memory_kind must be one of 'conversation', 'fact', or 'field_record'")
     return normalized  # type: ignore[return-value]
 
 
@@ -186,8 +219,10 @@ def is_field_record_entry(entry: dict[str, Any]) -> bool:
 
 
 def get_update_allowed_fields_for_memory_kind(memory_kind: str) -> tuple[str, ...]:
-    del memory_kind
-    return UPDATE_ALLOWED_FIELDS
+    normalized = str(memory_kind or "").strip()
+    if normalized == "fact":
+        return FACT_UPDATE_ALLOWED_FIELDS
+    return CONVERSATION_UPDATE_ALLOWED_FIELDS
 
 
 def validate_update_changes_for_entry(
@@ -206,12 +241,15 @@ def validate_update_changes_for_entry(
 
 
 def get_field_record_candidate_fields_for_memory_kind(memory_kind: str) -> tuple[str, ...]:
-    del memory_kind
-    return FIELD_RECORD_CANDIDATE_FIELDS
+    normalized = str(memory_kind or "").strip()
+    if normalized == "fact":
+        return FACT_FIELD_RECORD_CANDIDATE_FIELDS
+    return CONVERSATION_FIELD_RECORD_CANDIDATE_FIELDS
 
 
 def get_retrieval_field_candidates_for_memory_kind(memory_kind: str) -> tuple[str, ...]:
-    del memory_kind
+    if str(memory_kind or "").strip() == "fact":
+        return FACT_RETRIEVAL_FIELD_CANDIDATES
     return tuple(_facade_attr("RETRIEVAL_FIELD_CANDIDATES"))
 
 
@@ -247,7 +285,12 @@ def extract_tag_candidates(text: str) -> list[str]:
 
 def build_fallback_tags(memory_kind: StoredMemoryKind, title: str, detailed_summary: str) -> list[str]:
     limit = int(_facade_attr("TAG_FALLBACK_LIMIT"))
-    generated: list[str] = ["conversation" if memory_kind == "conversation" else "field-record"]
+    prefix = (
+        "conversation"
+        if memory_kind == "conversation"
+        else ("fact" if memory_kind == "fact" else "field-record")
+    )
+    generated: list[str] = [prefix]
     for token in extract_tag_candidates(f"{title}\n{detailed_summary}"):
         if len(generated) >= limit:
             break
@@ -344,12 +387,8 @@ def split_dialogue_message_content(
 
 
 def normalize_field_record_field_value(field_name: str, raw_value: Any) -> str | list[str]:
-    if field_name == "tags":
-        return normalize_list(coerce_tag_list_input(raw_value))
     if field_name in {"title", "short_summary"}:
         return collapse_text(raw_value)
-    if field_name == "reference_doc_path":
-        return resolve_reference_doc_path(raw_value, require_exists=False)
     return normalize_text_block(raw_value)
 
 
@@ -378,6 +417,7 @@ def build_one_hot_field_record_entry(
         "memory_kind": "field_record",
         "title": "",
         "short_summary": "",
+        "content": "",
         "raw_dialogue": "",
         "tags": [],
         "source_paths": [],
@@ -484,6 +524,7 @@ def build_chat_dialogue_field_record_entry(
         "memory_kind": "field_record",
         "title": "",
         "short_summary": "",
+        "content": "",
         "raw_dialogue": "",
         "tags": [],
         "source_paths": [],
@@ -575,7 +616,8 @@ def build_retrieval_text(entry: dict[str, Any]) -> str:
         value = entry.get(field_name)
         rendered = "，".join(value or []) if field_name == "tags" else normalize_text_block(value)
         if rendered:
-            parts.append(f"{field_labels[field_name]}：{rendered}")
+            label = field_labels.get(field_name) or ("内容" if field_name == "content" else field_name)
+            parts.append(f"{label}：{rendered}")
     return "\n".join(parts)
 
 
@@ -584,6 +626,8 @@ def build_indexable_entry_payloads(
 ) -> list[tuple[str, dict[str, Any], str]]:
     payloads: list[tuple[str, dict[str, Any], str]] = []
     for entry in entries:
+        if not is_field_record_entry(entry):
+            continue
         entry_id = str(entry.get("id") or "").strip()
         if not entry_id:
             continue
@@ -605,8 +649,11 @@ def build_payload(
     memory_kind: str,
     title: str,
     short_summary: str | None = None,
+    content: str | None = None,
     raw_dialogue: Any = None,
     tags: list[str] | str | None = None,
+    links: list[str] | str | None = None,
+    exclude_link_id: str | None = None,
     source_paths: list[str] | str | None = None,
     reference_doc_path: str | None = None,
     require_short_summary: bool = True,
@@ -614,13 +661,9 @@ def build_payload(
     allow_legacy_raw_dialogue: bool = False,
 ) -> dict[str, Any]:
     resolved_memory_kind = normalize_memory_kind(memory_kind)
-    if resolved_memory_kind != "conversation":
-        raise ValueError("memory_kind must be 'conversation'")
+    if resolved_memory_kind not in {"conversation", "fact"}:
+        raise ValueError("memory_kind must be 'conversation' or 'fact'")
     resolved_title = collapse_text(title)
-    resolved_raw_dialogue = normalize_raw_dialogue(
-        raw_dialogue,
-        allow_legacy=allow_legacy_raw_dialogue,
-    )
     resolved_source_paths = normalize_source_paths(coerce_source_path_list_input(source_paths))
     resolved_reference_doc_path = resolve_reference_doc_path(
         reference_doc_path,
@@ -630,32 +673,64 @@ def build_payload(
 
     if not resolved_title:
         raise ValueError("title is required")
-    if not resolved_raw_dialogue:
-        raise ValueError("raw_dialogue is required for conversation")
-    if require_short_summary and not collapse_text(short_summary):
-        raise ValueError("short_summary is required")
 
-    resolved_short_summary = build_short_summary(
-        title=resolved_title,
-        detailed_summary="",
-        short_summary=short_summary,
-    )
-    if not resolved_tags:
-        resolved_tags = build_fallback_tags(
-            memory_kind=resolved_memory_kind,
-            title=resolved_title,
-            detailed_summary=resolved_short_summary,
+    if resolved_memory_kind == "conversation":
+        resolved_raw_dialogue = normalize_raw_dialogue(
+            raw_dialogue,
+            allow_legacy=allow_legacy_raw_dialogue,
         )
-
-    payload: dict[str, Any] = {
-        "memory_kind": resolved_memory_kind,
-        "title": resolved_title,
-        "short_summary": resolved_short_summary,
-        "raw_dialogue": resolved_raw_dialogue,
-        "tags": resolved_tags,
-        "source_paths": resolved_source_paths,
-        "reference_doc_path": resolved_reference_doc_path,
-    }
+        if not resolved_raw_dialogue:
+            raise ValueError("raw_dialogue is required for conversation")
+        if require_short_summary and not collapse_text(short_summary):
+            raise ValueError("short_summary is required")
+        resolved_short_summary = build_short_summary(
+            title=resolved_title,
+            detailed_summary="",
+            short_summary=short_summary,
+        )
+        if not resolved_tags:
+            resolved_tags = build_fallback_tags(
+                memory_kind=resolved_memory_kind,
+                title=resolved_title,
+                detailed_summary=resolved_short_summary,
+            )
+        payload: dict[str, Any] = {
+            "memory_kind": resolved_memory_kind,
+            "title": resolved_title,
+            "short_summary": resolved_short_summary,
+            "raw_dialogue": resolved_raw_dialogue,
+            "tags": resolved_tags,
+            "source_paths": resolved_source_paths,
+            "reference_doc_path": resolved_reference_doc_path,
+        }
+    else:
+        resolved_content = normalize_text_block(content)
+        if not resolved_content:
+            raise ValueError("content is required for fact")
+        if require_short_summary and not collapse_text(short_summary):
+            raise ValueError("short_summary is required")
+        resolved_short_summary = build_short_summary(
+            title=resolved_title,
+            detailed_summary=resolved_content,
+            short_summary=short_summary,
+        )
+        if not resolved_tags:
+            resolved_tags = build_fallback_tags(
+                memory_kind=resolved_memory_kind,
+                title=resolved_title,
+                detailed_summary=resolved_content,
+            )
+        resolved_links = normalize_links(coerce_link_list_input(links), exclude_id=exclude_link_id)
+        payload = {
+            "memory_kind": resolved_memory_kind,
+            "title": resolved_title,
+            "short_summary": resolved_short_summary,
+            "content": resolved_content,
+            "tags": resolved_tags,
+            "links": resolved_links,
+            "source_paths": resolved_source_paths,
+            "reference_doc_path": resolved_reference_doc_path,
+        }
     payload["retrieval_fields"] = build_retrieval_fields(payload)
     return payload
 
@@ -665,6 +740,8 @@ def generate_memory_id(memory_kind: str) -> str:
     uuid_suffix = uuid.uuid4().hex[:12]
     if normalized_kind == "conversation":
         return f"convMemId-{uuid_suffix}"
+    if normalized_kind == "fact":
+        return f"factMemId-{uuid_suffix}"
     return f"pmem-{uuid_suffix}"
 
 
@@ -723,19 +800,22 @@ def normalize_store_entry(entry: dict[str, Any]) -> dict[str, Any]:
             updated_at=normalized_updated_at,
         )
 
+    normalized_id = str(entry.get("id") or "").strip() or generate_memory_id(str(raw_memory_kind))
     payload = build_payload(
         memory_kind=str(raw_memory_kind),
         title=str(entry.get("title") or ""),
         short_summary=str(entry.get("short_summary") or ""),
-        raw_dialogue=entry.get("raw_dialogue"),
+        content=str(entry.get("content") or "") if resolved_memory_kind == "fact" else None,
+        raw_dialogue=entry.get("raw_dialogue") if resolved_memory_kind == "conversation" else None,
         tags=entry.get("tags"),
+        links=entry.get("links") if resolved_memory_kind == "fact" else None,
+        exclude_link_id=normalized_id if resolved_memory_kind == "fact" else None,
         source_paths=entry.get("source_paths"),
         reference_doc_path=str(entry.get("reference_doc_path") or ""),
         require_short_summary=False,
         validate_reference_doc_path=False,
         allow_legacy_raw_dialogue=True,
     )
-    normalized_id = str(entry.get("id") or "").strip() or generate_memory_id(str(raw_memory_kind))
     return {
         "id": normalized_id,
         "created_at": normalized_created_at,
@@ -779,18 +859,23 @@ def build_update_candidate_record(source_entry: dict[str, Any], changes: dict[st
             changes[field_name] if field_name in changes else source_entry.get(field_name)
         )
 
+    resolved_kind = str(source_entry.get("memory_kind") or "").strip()
+    source_id = str(source_entry.get("id") or "").strip()
     payload = build_payload(
-        memory_kind=str(source_entry.get("memory_kind") or ""),
+        memory_kind=resolved_kind,
         title=str(payload_inputs["title"] or ""),
         short_summary=payload_inputs.get("short_summary"),
-        raw_dialogue=payload_inputs.get("raw_dialogue"),
+        content=payload_inputs.get("content") if resolved_kind == "fact" else None,
+        raw_dialogue=payload_inputs.get("raw_dialogue") if resolved_kind == "conversation" else None,
         tags=payload_inputs.get("tags"),
+        links=payload_inputs.get("links") if resolved_kind == "fact" else None,
+        exclude_link_id=source_id if resolved_kind == "fact" else None,
         source_paths=payload_inputs.get("source_paths"),
         reference_doc_path=payload_inputs.get("reference_doc_path"),
-        allow_legacy_raw_dialogue="raw_dialogue" not in changes,
+        allow_legacy_raw_dialogue=resolved_kind == "conversation" and "raw_dialogue" not in changes,
     )
     return {
-        "id": str(source_entry.get("id") or "").strip(),
+        "id": source_id,
         "created_at": str(source_entry.get("created_at") or "").strip(),
         "updated_at": str(source_entry.get("updated_at") or "").strip(),
         **payload,

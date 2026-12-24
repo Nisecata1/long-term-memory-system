@@ -113,6 +113,7 @@ class MemoryClient:
             "search": "search",
             "get_details_by_ids": "memories/details",
             "save_conversation": "conversations",
+            "save_fact": "facts",
             "delete_by_ids": "memories/batch-delete",
         }
         if name == "update":

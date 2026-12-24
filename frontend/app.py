@@ -8,9 +8,13 @@ from nicegui import app, ui
 
 from .client import ApiError, MemoryClient
 
-KINDS = {"conversation": "会话"}
-VIEWS = {"search": ("搜索", "search", None), "conversations": ("会话", "chat_bubble_outline", "conversation")}
-CREATE_TOOLS = {"conversation": "save_conversation"}
+KINDS = {"conversation": "会话", "fact": "事实"}
+VIEWS = {
+    "search": ("搜索", "search", None),
+    "conversations": ("会话", "chat_bubble_outline", "conversation"),
+    "facts": ("事实", "lightbulb_outline", "fact"),
+}
+CREATE_TOOLS = {"conversation": "save_conversation", "fact": "save_fact"}
 
 
 class Workspace:
@@ -52,10 +56,14 @@ class Workspace:
                 with ui.row().classes("workspace-heading items-center justify-between"):
                     with ui.column().classes("gap-1"):
                         self.heading = ui.label("搜索记忆").classes("page-title")
-                        self.caption = ui.label("从已归档会话中查找内容").classes("page-caption")
-                    ui.button(
-                        "新增会话", icon="add", on_click=partial(self.create_record, "conversation")
-                    ).props("unelevated no-caps").classes("new-button")
+                        self.caption = ui.label("从已归档会话与事实记忆中查找内容").classes("page-caption")
+                    with ui.row().classes("gap-2"):
+                        ui.button(
+                            "新增事实", icon="add", on_click=partial(self.create_record, "fact")
+                        ).props("outline no-caps").classes("new-button")
+                        ui.button(
+                            "新增会话", icon="add", on_click=partial(self.create_record, "conversation")
+                        ).props("unelevated no-caps").classes("new-button")
                 self.banner = ui.label("").classes("status-banner")
                 self.banner.set_visibility(False)
                 with ui.element("div").classes("workspace-columns"):
@@ -80,6 +88,15 @@ class Workspace:
                             )
                             self.message_top_k = (
                                 ui.number("代表消息数", value=3, min=1, precision=0)
+                                .props("outlined dense")
+                                .classes("limit-input")
+                            )
+                            self.search_kind = (
+                                ui.select(
+                                    {"all": "全部类型", "conversation": "会话", "fact": "事实"},
+                                    value="all",
+                                    label="类型",
+                                )
                                 .props("outlined dense")
                                 .classes("limit-input")
                             )
@@ -143,8 +160,9 @@ class Workspace:
                 add="nav-active" if key == self.view else "", remove="nav-active" if key != self.view else ""
             )
         labels = {
-            "search": ("搜索记忆", "从已归档会话中查找内容"),
+            "search": ("搜索记忆", "从已归档会话与事实记忆中查找内容"),
             "conversations": ("会话", "查看原始消息与会话摘要"),
+            "facts": ("事实", "查看与动态维护长期事实记忆"),
         }
         title, caption = labels[self.view]
         self.heading.set_text(title)
@@ -179,14 +197,14 @@ class Workspace:
             query = (self.query.value or "").strip()
             semantic = self.view == "search" and bool(query)
             if semantic:
-                response = await self.api.call(
-                    "search",
-                    {
-                        "query": query,
-                        "top_k": int(self.top_k.value or 5),
-                        "message_top_k": int(self.message_top_k.value or 3),
-                    },
-                )
+                search_payload: dict[str, Any] = {
+                    "query": query,
+                    "top_k": int(self.top_k.value or 5),
+                    "message_top_k": int(self.message_top_k.value or 3),
+                }
+                if self.search_kind.value != "all":
+                    search_payload["kind"] = self.search_kind.value
+                response = await self.api.call("search", search_payload)
                 if response.get("search_available") is False:
                     raise ApiError(response.get("message", "索引正在更新，检索暂不可用。"))
                 items, total = response["results"], len(response["results"])
@@ -247,7 +265,7 @@ class Workspace:
         with self.inspector, ui.column().classes("detail-placeholder"):
             ui.icon("article", size="36px")
             ui.label("选择一条记忆").classes("placeholder-title")
-            ui.label("在这里查看会话原文与摘要详情。").classes("empty-copy")
+            ui.label("在这里查看会话原文、事实内容与摘要详情。").classes("empty-copy")
 
     async def open_record(self, item: dict[str, Any], full: bool = False) -> None:
         self.detail_generation += 1
@@ -291,7 +309,21 @@ class Workspace:
                 ui.label(" · ".join(record["tags"])).classes("detail-tags")
             if record.get("short_summary"):
                 ui.label(record["short_summary"]).classes("detail-summary")
-            self.draw_messages(record["raw_dialogue"])
+            if record["memory_kind"] == "fact":
+                ui.label("事实内容").classes("section-label")
+                ui.markdown(record.get("content", ""), sanitize=True).classes("record-markdown")
+                links = record.get("links") or []
+                if links:
+                    ui.label("关联记忆").classes("section-label")
+                    with ui.row().classes("gap-2 flex-wrap"):
+                        for linked_id in links:
+                            ui.button(
+                                linked_id,
+                                icon="link",
+                                on_click=partial(self.open_record, {"id": linked_id}),
+                            ).props("outline dense no-caps")
+            else:
+                self.draw_messages(record["raw_dialogue"])
             sources = record.get("source_paths", [])
             if sources or record.get("reference_doc_path"):
                 ui.label("来源").classes("section-label")
@@ -347,13 +379,25 @@ class Workspace:
         self.draw_detail()
 
     async def create_record(self, kind: str = "conversation") -> None:
-        record = {
-            "memory_kind": kind,
-            "title": "",
-            "tags": [],
-            "source_paths": [],
-            "raw_dialogue": {"schema_version": 1, "messages": [{"role": "user", "content": ""}]},
-        }
+        if kind == "fact":
+            record: dict[str, Any] = {
+                "memory_kind": "fact",
+                "title": "",
+                "short_summary": "",
+                "content": "",
+                "tags": [],
+                "links": [],
+                "source_paths": [],
+                "reference_doc_path": "",
+            }
+        else:
+            record = {
+                "memory_kind": kind,
+                "title": "",
+                "tags": [],
+                "source_paths": [],
+                "raw_dialogue": {"schema_version": 1, "messages": [{"role": "user", "content": ""}]},
+            }
         Editor(self, record).open()
 
     async def edit_record(self) -> None:
@@ -420,20 +464,29 @@ class Editor:
                 ui.input("标题", value=self.record.get("title", "")).props("outlined").classes("w-full")
             )
             self.text_field("short_summary", "简短摘要")
-            raw = self.record.get("raw_dialogue")
-            if isinstance(raw, dict):
-                ui.label("原始消息").classes("section-label")
-                self.message_list = ui.column().classes("w-full gap-3")
-                self.render_messages()
-                ui.button("添加消息", icon="add", on_click=self.add_message).props("outline no-caps")
+            if self.kind == "fact":
+                self.text_field("content", "事实内容")
             else:
-                ui.label("历史会话原文").classes("section-label")
-                ui.label(raw or "").classes("raw-text")
+                raw = self.record.get("raw_dialogue")
+                if isinstance(raw, dict):
+                    ui.label("原始消息").classes("section-label")
+                    self.message_list = ui.column().classes("w-full gap-3")
+                    self.render_messages()
+                    ui.button("添加消息", icon="add", on_click=self.add_message).props("outline no-caps")
+                else:
+                    ui.label("历史会话原文").classes("section-label")
+                    ui.label(raw or "").classes("raw-text")
             self.controls["tags"] = (
                 ui.textarea("标签，每行一个", value="\n".join(self.record.get("tags", [])))
                 .props("outlined autogrow")
                 .classes("w-full")
             )
+            if self.kind == "fact":
+                self.controls["links"] = (
+                    ui.textarea("关联记忆 ID，每行一个", value="\n".join(self.record.get("links", [])))
+                    .props("outlined autogrow")
+                    .classes("w-full")
+                )
             self.controls["source_paths"] = (
                 ui.textarea("来源路径，每行一个", value="\n".join(self.record.get("source_paths", [])))
                 .props("outlined autogrow")
@@ -511,9 +564,10 @@ class Editor:
         self.error.set_text("")
         try:
             values: dict[str, Any] = {name: control.value or "" for name, control in self.controls.items()}
-            for name in ("tags", "source_paths"):
-                values[name] = [line.strip() for line in values[name].splitlines() if line.strip()]
-            if isinstance(self.record.get("raw_dialogue"), dict):
+            for name in ("tags", "source_paths", "links"):
+                if name in values:
+                    values[name] = [line.strip() for line in values[name].splitlines() if line.strip()]
+            if self.kind == "conversation" and isinstance(self.record.get("raw_dialogue"), dict):
                 values["raw_dialogue"] = copy.deepcopy(self.record["raw_dialogue"])
             if self.fingerprint:
                 changes = {key: value for key, value in values.items() if value != self.original.get(key)}

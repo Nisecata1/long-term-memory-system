@@ -28,7 +28,7 @@ class MongoDBTests(unittest.TestCase):
         self.addCleanup(lambda: self.store.client.drop_database(self.name))
         self.sqlite = SQLiteMemoryStore(self.fixture.db_path, policy)
 
-    def chat(self, count=80, record_id="eventMemId-mongo"):
+    def chat(self, count=80, record_id="convMemId-mongo"):
         return {
             "id": record_id,
             "memory_kind": "conversation",
@@ -65,7 +65,7 @@ class MongoDBTests(unittest.TestCase):
         self.stack.enter_context(patch.object(service, "META_PATH", utils.META_PATH))
 
     def test_all_types_and_full_details_match_sqlite(self):
-        legacy = self.chat(2, "eventMemId-legacy-str")
+        legacy = self.chat(2, "convMemId-legacy-str")
         legacy["raw_dialogue"] = "历史非结构化文本"
         entries = [self.chat(), legacy]
         self.sqlite.upsert_store_entries(entries)
@@ -165,10 +165,10 @@ class MongoDBTests(unittest.TestCase):
         service.delete_records_by_ids([record_id], embedder=embedder, model_path=str(model))
         self.assertEqual(self.store.count_public_store_entries(), 0)
         self.assertEqual(self.store.db.chat_messages.count_documents({}), 0)
-        self.assertEqual(self.store.db.field_records.count_documents({}), 0)
+        self.assertEqual(self.store.db.retrieval_chunks.count_documents({}), 0)
 
     def test_source_session_duplicates_remain_separate_records(self):
-        entries = [self.chat(2, "eventMemId-a"), self.chat(3, "eventMemId-b")]
+        entries = [self.chat(2, "convMemId-a"), self.chat(3, "convMemId-b")]
         self.store.upsert_store_entries(entries)
         self.assertEqual(self.store.db.conversations.count_documents({"session_id": "original-session"}), 2)
         self.assertEqual(self.store.db.chat_messages.count_documents({}), 5)
@@ -215,10 +215,10 @@ class MongoDBTests(unittest.TestCase):
         stripped["metadata"] = {"nested": {"x": [1, True]}}
         service.update_record(record_id, {"raw_dialogue": stripped}, embedder=embedder, model_path=str(model))
         self.assertNotIn("session_id", self.store.db.conversations.find_one({"_id": record_id}))
-        legacy = self.chat(1, "eventMemId-legacy")
+        legacy = self.chat(1, "convMemId-legacy")
         legacy["raw_dialogue"] = "历史非结构化文本"
         self.store.upsert_store_entries([legacy])
-        legacy_doc = self.store.db.conversations.find_one({"_id": "eventMemId-legacy"})
+        legacy_doc = self.store.db.conversations.find_one({"_id": "convMemId-legacy"})
         self.assertNotIn("session_id", legacy_doc)
         self.assertEqual(legacy_doc["legacy_raw_dialogue"], "历史非结构化文本")
 
@@ -277,7 +277,7 @@ class MongoDBTests(unittest.TestCase):
                 validate_reference_doc_path=False,
             ),
         }
-        chat = self.chat(3, "eventMemId-list")
+        chat = self.chat(3, "convMemId-list")
         chat["created_at"] = "2026-01-01T00:00:05"
         chat["updated_at"] = "2026-01-01T00:00:05"
         chat["tags"] = ["chat-[V1.0]"]
@@ -291,14 +291,14 @@ class MongoDBTests(unittest.TestCase):
         self.assertTrue(all("raw_dialogue" not in item for item in all_rows["items"]))
         only_chat = self.store.list_public_entries(kind="conversation")
         self.assertEqual(only_chat["total"], 4)
-        chat_row = next(item for item in only_chat["items"] if item["id"] == "eventMemId-list")
+        chat_row = next(item for item in only_chat["items"] if item["id"] == "convMemId-list")
         self.assertNotIn("raw_dialogue", chat_row)
         self.assertEqual(chat_row["message_count"], 3)
         literal_match = self.store.list_public_entries(keyword="  [V1.0]  ")
         self.assertEqual(literal_match["total"], 3)
         self.assertEqual(
             {item["id"] for item in literal_match["items"]},
-            {"convMemId-regex", "convMemId-summary", "eventMemId-list"},
+            {"convMemId-regex", "convMemId-summary", "convMemId-list"},
         )
         empty = self.store.list_public_entries(keyword="no-such-keyword-xyz")
         self.assertEqual(empty, {"items": [], "total": 0, "page": 1, "page_size": 20})
@@ -343,8 +343,153 @@ class MongoDBTests(unittest.TestCase):
         )
         self.assertEqual(idle, [])
         collected = [entry["id"] for batch in [first, *it] for entry in batch]
-        self.assertEqual(len(collected), 220)
+        self.assertEqual(len(collected), 110)
+        self.assertTrue(all(entry_id.startswith("fmem-") for entry_id in collected))
         self.assertEqual(collected, self.store.fetch_ordered_store_entry_ids())
+        full_count = sum(len(batch) for batch in self.store.iter_store_entries_in_batches(batch_size=10))
+        self.assertEqual(full_count, 220)
+
+    def test_fact_crud_search_isolation_and_mixed_listing(self):
+        self.use_mongo()
+        model = self.fixture._create_fake_model()
+        embedder = fixtures.RecordingEmbedder()
+        self.stack.enter_context(patch.object(utils, "get_embedder", return_value=embedder))
+        self.stack.enter_context(
+            patch.object(utils, "get_embedding_tokenizer", return_value=embedder.tokenizer)
+        )
+        utils.rebuild_vector_index(entries=[], embedder=embedder, model_path=str(model))
+        conv = self.chat(2, "convMemId-mixed")
+        self.store.upsert_store_entries([conv])
+        utils.rebuild_vector_index(embedder=embedder, model_path=str(model))
+        saved = service.save_record(
+            memory_kind="fact",
+            title="导师教工号",
+            short_summary="李建元教工号为 C21031",
+            content="浙大城市学院硕士生导师李建元的教工号是 C21031。",
+            tags=["导师", "C21031"],
+            embedder=embedder,
+            model_path=str(model),
+        )
+        fact_id = saved["id"]
+        self.assertTrue(fact_id.startswith("factMemId-"))
+        self.assertEqual(self.store.db.facts.count_documents({"_id": fact_id}), 1)
+        self.assertEqual(self.store.db.conversations.count_documents({"_id": fact_id}), 0)
+        self.assertNotIn("memory_registry", self.store.db.list_collection_names())
+        self.assertEqual(self.store.existing_memory_kinds(), {"conversation", "fact"})
+        self.assertEqual(
+            {
+                doc["source_field_name"]
+                for doc in self.store.db.retrieval_chunks.find({"source_memory_id": fact_id})
+            },
+            {"title", "short_summary", "content"},
+        )
+        self.assertNotIn(fact_id, self.store.fetch_ordered_store_entry_ids())
+        before_tag_update = len(embedder.texts)
+        service.update_record(
+            fact_id,
+            {"tags": ["导师", "C21031", "已核实"]},
+            embedder=embedder,
+            model_path=str(model),
+        )
+        self.assertEqual(len(embedder.texts), before_tag_update)
+        detail = service.get_detail_records_by_ids([fact_id, conv["id"]])
+        by_id = {r["id"]: r for r in detail["records"]}
+        self.assertEqual(by_id[fact_id]["content"], "浙大城市学院硕士生导师李建元的教工号是 C21031。")
+        self.assertNotIn("raw_dialogue", by_id[fact_id])
+        self.assertNotIn("content", by_id[conv["id"]])
+        mixed = self.store.list_public_entries(page=1, page_size=10)
+        self.assertEqual(mixed["total"], 2)
+        only_facts = self.store.list_public_entries(kind="fact")
+        self.assertEqual(only_facts["total"], 1)
+        self.assertEqual(only_facts["items"][0]["id"], fact_id)
+        self.assertNotIn("message_count", only_facts["items"][0])
+        only_convs = self.store.list_public_entries(kind="conversation")
+        self.assertEqual(only_convs["total"], 1)
+        self.assertEqual(only_convs["items"][0]["message_count"], 2)
+        with self.assertRaisesRegex(ValueError, "unsupported for fact"):
+            service.update_record(fact_id, {"raw_dialogue": conv["raw_dialogue"]}, embedder=embedder)
+        with self.assertRaisesRegex(ValueError, "unsupported for conversation"):
+            service.update_record(conv["id"], {"content": "illegal"}, embedder=embedder)
+        service.update_record(
+            fact_id,
+            {"content": "更新后的教工号记录 C21031（已核实）"},
+            embedder=embedder,
+            model_path=str(model),
+        )
+        self.assertEqual(
+            service.get_detail_records_by_ids([fact_id])["records"][0]["content"],
+            "更新后的教工号记录 C21031（已核实）",
+        )
+        hits = service.search_records(
+            "更新后的教工号记录 C21031（已核实）", embedder=embedder, model_path=str(model)
+        )
+        self.assertEqual(hits[0]["id"], fact_id)
+        self.assertEqual(hits[0]["memory_kind"], "fact")
+        self.assertEqual(hits[0]["links"], [])
+
+        legacy_fact_id = "factMemId-legacy-nolinks"
+        self.store.db.facts.insert_one(
+            {
+                "_id": legacy_fact_id,
+                "memory_kind": "fact",
+                "created_at": "2026-01-01T00:00:00",
+                "updated_at": "2026-01-01T00:00:00",
+                "title": "历史无链接事实",
+                "short_summary": "模拟升级前老文档",
+                "content": "没有 links 字段的历史文档。",
+                "reference_doc_path": "",
+                "tags": ["legacy"],
+                "source_paths": [],
+                "retrieval_fields": ["title", "short_summary", "content"],
+            }
+        )
+        legacy_detail = service.get_detail_records_by_ids([legacy_fact_id])["records"][0]
+        self.assertEqual(legacy_detail["links"], [])
+
+        before_links_only = len(embedder.texts)
+        service.update_record(
+            fact_id,
+            {"links": [legacy_fact_id]},
+            embedder=embedder,
+            model_path=str(model),
+        )
+        self.assertEqual(len(embedder.texts), before_links_only)
+        with (
+            patch.object(service, "resolve_embed_model_path", return_value=str(model)),
+            patch.object(service, "get_embedder", return_value=embedder),
+        ):
+            fact_search = service.search(
+                "更新后的教工号记录 C21031（已核实）",
+                top_k=1,
+                kind="fact",
+            )
+        self.assertEqual(fact_search["kind"], "fact")
+        self.assertEqual([item["id"] for item in fact_search["results"]], [fact_id])
+        self.assertEqual(fact_search["results"][0]["links"], [legacy_fact_id])
+        self.assertEqual([item["id"] for item in fact_search["linked_facts"]], [legacy_fact_id])
+        self.assertEqual(fact_search["linked_facts"][0]["linked_from"], [fact_id])
+        idle = list(
+            self.store.client.admin.aggregate(
+                [
+                    {"$currentOp": {"allUsers": True, "idleCursors": True}},
+                    {"$match": {"type": "idleCursor", "ns": {"$regex": f"^{self.name}\\."}}},
+                ]
+            )
+        )
+        self.assertEqual(idle, [])
+
+        conv_only = service.search_records(
+            "更新后的教工号记录 C21031（已核实）",
+            embedder=embedder,
+            model_path=str(model),
+            kind="conversation",
+        )
+        self.assertTrue(all(item["memory_kind"] == "conversation" for item in conv_only))
+
+        service.delete_records_by_ids([fact_id, legacy_fact_id], embedder=embedder, model_path=str(model))
+        self.assertEqual(self.store.db.facts.count_documents({}), 0)
+        self.assertEqual(self.store.db.retrieval_chunks.count_documents({"source_memory_id": fact_id}), 0)
+        self.assertEqual(self.store.count_public_store_entries(), 1)
 
 
 if __name__ == "__main__":

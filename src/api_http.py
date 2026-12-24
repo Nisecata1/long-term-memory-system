@@ -297,7 +297,7 @@ def create_app(
 
     @router.get("/memories", operation_id="list_memories")
     def list_memories(
-        kind: Literal["conversation"] | None = None,
+        kind: Literal["conversation", "fact"] | None = None,
         keyword: str = "",
         page: Annotated[int, Query(ge=1)] = 1,
         page_size: Annotated[int, Query(ge=1, le=100)] = 20,
@@ -366,6 +366,7 @@ def create_app(
     SearchRequest = request_model(service.search)
     DetailsRequest = request_model(service.get_details_by_ids)
     ConversationRequest = request_model(service.save_conversation)
+    FactRequest = request_model(service.save_fact)
     DeleteRequest = request_model(service.delete_by_ids)
 
     @router.post("/search", operation_id="search")
@@ -379,6 +380,10 @@ def create_app(
     @router.post("/conversations", operation_id="save_conversation")
     def save_conversation(body: ConversationRequest) -> Any:  # type: ignore[valid-type]
         return invoke("save_conversation", **arguments(body))
+
+    @router.post("/facts", operation_id="save_fact")
+    def save_fact(body: FactRequest) -> Any:  # type: ignore[valid-type]
+        return invoke("save_fact", **arguments(body))
 
     @router.post("/memories/batch-delete", operation_id="delete_by_ids")
     def batch_delete(body: DeleteRequest) -> Any:  # type: ignore[valid-type]

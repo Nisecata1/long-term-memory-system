@@ -10,8 +10,11 @@ from typing import Any, Protocol
 
 from record_codec import RecordCodec
 
-SQLITE_SCHEMA_VERSION = 4
+SQLITE_SCHEMA_VERSION = 6
 
+RETRIEVAL_CHUNKS_COLLECTION = "retrieval_chunks"
+SYSTEM_STATE_COLLECTION = "_system_state"
+CHAT_MESSAGES_COLLECTION = "chat_messages"
 
 CONVERSATION_DIALOGUE_FIELD_NAME = "raw_dialogue"
 
@@ -25,6 +28,7 @@ SQLITE_ENTRY_COLUMNS = (
     "memory_kind",
     "title",
     "short_summary",
+    "content",
     "raw_dialogue",
     "reference_doc_path",
     "created_at",
@@ -32,15 +36,9 @@ SQLITE_ENTRY_COLUMNS = (
     "source_memory_id",
     "source_field_name",
     "tags_json",
+    "links_json",
     "source_paths_json",
     "retrieval_fields_json",
-)
-
-SQLITE_REGISTRY_COLUMNS = (
-    "id",
-    "memory_kind",
-    "created_at",
-    "updated_at",
 )
 
 SQLITE_CONVERSATION_DETAIL_COLUMNS = (
@@ -51,6 +49,22 @@ SQLITE_CONVERSATION_DETAIL_COLUMNS = (
     "tags_json",
     "source_paths_json",
     "retrieval_fields_json",
+    "created_at",
+    "updated_at",
+)
+
+SQLITE_FACT_DETAIL_COLUMNS = (
+    "id",
+    "title",
+    "short_summary",
+    "content",
+    "reference_doc_path",
+    "tags_json",
+    "links_json",
+    "source_paths_json",
+    "retrieval_fields_json",
+    "created_at",
+    "updated_at",
 )
 
 SQLITE_FIELD_RECORD_COLUMNS = (
@@ -69,11 +83,12 @@ ALL_MEMORY_VIEW = "all_memory_view"
 
 DETAIL_MEMORY_KIND_BY_ID_PREFIX = (
     ("convMemId-", "conversation"),
-    ("eventMemId-", "conversation"),
+    ("factMemId-", "fact"),
 )
 
 DETAIL_TABLE_BY_MEMORY_KIND = {
     "conversation": "conversations",
+    "fact": "facts",
 }
 
 DETAIL_COLUMNS_BY_MEMORY_KIND = {
@@ -83,6 +98,15 @@ DETAIL_COLUMNS_BY_MEMORY_KIND = {
         "raw_dialogue",
         "reference_doc_path",
         "tags_json",
+        "source_paths_json",
+    ),
+    "fact": (
+        "title",
+        "short_summary",
+        "content",
+        "reference_doc_path",
+        "tags_json",
+        "links_json",
         "source_paths_json",
     ),
 }
@@ -161,23 +185,28 @@ class SQLiteMemoryStore(RecordCodec):
 
     def _light_public_query(self, columns: tuple[str, ...] | None = None) -> str:
         columns = columns or tuple(name for name in SQLITE_ENTRY_COLUMNS if name != "raw_dialogue")
-        detail_columns = set(SQLITE_CONVERSATION_DETAIL_COLUMNS)
-        expressions = []
-        for name in columns:
-            if name in SQLITE_REGISTRY_COLUMNS:
-                expression = f"registry.{name}"
-            elif name in detail_columns:
-                expression = f"detail.{name}"
-            elif name in {"tags_json", "source_paths_json", "retrieval_fields_json"}:
-                expression = "'[]'"
-            else:
-                expression = "''"
-            expressions.append(f"{expression} AS {name}")
-        expressions.extend(["'' AS source_field_value_text", "'' AS source_field_value_json"])
+        conv_columns = set(SQLITE_CONVERSATION_DETAIL_COLUMNS)
+        fact_columns = set(SQLITE_FACT_DETAIL_COLUMNS)
+
+        def _branch(kind: str, table: str, available: set[str]) -> str:
+            expressions = []
+            for name in columns:
+                if name == "memory_kind":
+                    expression = f"'{kind}'"
+                elif name in available:
+                    expression = name
+                elif name in {"tags_json", "links_json", "source_paths_json", "retrieval_fields_json"}:
+                    expression = "'[]'"
+                else:
+                    expression = "''"
+                expressions.append(f"{expression} AS {name}")
+            expressions.extend(["'' AS source_field_value_text", "'' AS source_field_value_json"])
+            return f"SELECT {', '.join(expressions)} FROM {table}"
+
         return (
-            f"SELECT {', '.join(expressions)} FROM memory_registry AS registry "
-            f"INNER JOIN conversations AS detail ON detail.id = registry.id "
-            f"WHERE registry.memory_kind = 'conversation'"
+            f"{_branch('conversation', 'conversations', conv_columns)}"
+            " UNION ALL "
+            f"{_branch('fact', 'facts', fact_columns)}"
         )
 
     def _light_field_query(self) -> str:
@@ -188,16 +217,19 @@ class SQLiteMemoryStore(RecordCodec):
                 expression = "'field_record'"
             elif name in SQLITE_FIELD_RECORD_COLUMNS:
                 expression = name
-            elif name in {"tags_json", "source_paths_json", "retrieval_fields_json"}:
+            elif name in {"tags_json", "links_json", "source_paths_json", "retrieval_fields_json"}:
                 expression = "'[]'"
             else:
                 expression = "''"
             expressions.append(f"{expression} AS {name}")
         expressions.extend(["source_field_value_text", "source_field_value_json"])
-        return f"SELECT {', '.join(expressions)} FROM field_records"
+        return f"SELECT {', '.join(expressions)} FROM {RETRIEVAL_CHUNKS_COLLECTION}"
 
     def fetch_search_parents_by_ids(self, record_ids: list[str]) -> list[dict[str, Any]]:
-        normalized_ids = self.policy.normalize_record_ids(record_ids)
+        normalized_ids = [
+            record_id for record_id in self.policy.normalize_record_ids(record_ids)
+            if not record_id.startswith("fmem-")
+        ]
         if not normalized_ids:
             return []
         self.ensure_sqlite_store_ready()
@@ -226,7 +258,7 @@ class SQLiteMemoryStore(RecordCodec):
         self.ensure_sqlite_store_ready()
         offset = 0
         size = max(1, int(batch_size or SQLITE_REBUILD_BATCH_SIZE))
-        query = self._light_public_query() + " UNION ALL " + self._light_field_query()
+        query = self._light_field_query()
         while True:
             with closing(self.get_sqlite_connection()) as connection:
                 rows = connection.execute(
@@ -252,7 +284,7 @@ class SQLiteMemoryStore(RecordCodec):
     def clear_field_records(self, connection: sqlite3.Connection | StoreTransaction) -> None:
         db = unwrap_connection(connection)
         assert db is not None
-        db.execute("DELETE FROM field_records")
+        db.execute(f"DELETE FROM {RETRIEVAL_CHUNKS_COLLECTION}")
 
     def ensure_supported_sqlite_schema_version(
         self,
@@ -274,14 +306,6 @@ class SQLiteMemoryStore(RecordCodec):
 
     def create_split_sqlite_schema_objects(self, connection: sqlite3.Connection) -> None:
         connection.execute("""
-        CREATE TABLE IF NOT EXISTS memory_registry (
-            id TEXT PRIMARY KEY,
-            memory_kind TEXT NOT NULL,
-            created_at TEXT NOT NULL,
-            updated_at TEXT NOT NULL
-        )
-        """)
-        connection.execute("""
         CREATE TABLE IF NOT EXISTS conversations (
             id TEXT PRIMARY KEY,
             title TEXT NOT NULL,
@@ -290,11 +314,28 @@ class SQLiteMemoryStore(RecordCodec):
             reference_doc_path TEXT NOT NULL,
             tags_json TEXT NOT NULL,
             source_paths_json TEXT NOT NULL,
-            retrieval_fields_json TEXT NOT NULL
+            retrieval_fields_json TEXT NOT NULL,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
         )
         """)
         connection.execute("""
-        CREATE TABLE IF NOT EXISTS field_records (
+        CREATE TABLE IF NOT EXISTS facts (
+            id TEXT PRIMARY KEY,
+            title TEXT NOT NULL,
+            short_summary TEXT NOT NULL,
+            content TEXT NOT NULL,
+            reference_doc_path TEXT NOT NULL,
+            tags_json TEXT NOT NULL,
+            links_json TEXT NOT NULL DEFAULT '[]',
+            source_paths_json TEXT NOT NULL,
+            retrieval_fields_json TEXT NOT NULL,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        )
+        """)
+        connection.execute(f"""
+        CREATE TABLE IF NOT EXISTS {RETRIEVAL_CHUNKS_COLLECTION} (
             id TEXT PRIMARY KEY,
             source_memory_id TEXT NOT NULL,
             source_field_name TEXT NOT NULL,
@@ -305,42 +346,62 @@ class SQLiteMemoryStore(RecordCodec):
         )
         """)
         connection.execute(
-            "CREATE INDEX IF NOT EXISTS idx_memory_registry_memory_kind ON memory_registry(memory_kind)"
+            "CREATE INDEX IF NOT EXISTS idx_conversations_order ON conversations(updated_at, created_at, id)"
         )
         connection.execute(
-            "CREATE INDEX IF NOT EXISTS idx_memory_registry_updated_at ON memory_registry(updated_at)"
+            "CREATE INDEX IF NOT EXISTS idx_facts_order ON facts(updated_at, created_at, id)"
         )
         connection.execute(
-            "CREATE INDEX IF NOT EXISTS idx_field_records_source_memory_id ON field_records(source_memory_id)"
+            f"CREATE INDEX IF NOT EXISTS idx_{RETRIEVAL_CHUNKS_COLLECTION}_source_memory_id ON {RETRIEVAL_CHUNKS_COLLECTION}(source_memory_id)"
         )
         connection.execute(
-            "CREATE INDEX IF NOT EXISTS idx_field_records_source_field_name ON field_records(source_field_name)"
+            f"CREATE INDEX IF NOT EXISTS idx_{RETRIEVAL_CHUNKS_COLLECTION}_source_field_name ON {RETRIEVAL_CHUNKS_COLLECTION}(source_field_name)"
         )
         connection.execute(
-            "CREATE INDEX IF NOT EXISTS idx_field_records_memory_and_field ON field_records(source_memory_id, source_field_name)"
+            f"CREATE INDEX IF NOT EXISTS idx_{RETRIEVAL_CHUNKS_COLLECTION}_memory_and_field ON {RETRIEVAL_CHUNKS_COLLECTION}(source_memory_id, source_field_name)"
         )
         connection.execute(f"DROP VIEW IF EXISTS {PUBLIC_MEMORY_VIEW}")
         connection.execute(f"""
         CREATE VIEW {PUBLIC_MEMORY_VIEW} AS
         SELECT
-            registry.id AS id,
-            registry.memory_kind AS memory_kind,
-            detail.title AS title,
-            detail.short_summary AS short_summary,
-            detail.raw_dialogue AS raw_dialogue,
-            detail.reference_doc_path AS reference_doc_path,
-            registry.created_at AS created_at,
-            registry.updated_at AS updated_at,
+            id AS id,
+            'conversation' AS memory_kind,
+            title AS title,
+            short_summary AS short_summary,
+            '' AS content,
+            raw_dialogue AS raw_dialogue,
+            reference_doc_path AS reference_doc_path,
+            created_at AS created_at,
+            updated_at AS updated_at,
             '' AS source_memory_id,
             '' AS source_field_name,
-            detail.tags_json AS tags_json,
-            detail.source_paths_json AS source_paths_json,
-            detail.retrieval_fields_json AS retrieval_fields_json,
+            tags_json AS tags_json,
+            '[]' AS links_json,
+            source_paths_json AS source_paths_json,
+            retrieval_fields_json AS retrieval_fields_json,
             '' AS source_field_value_text,
             '' AS source_field_value_json
-        FROM memory_registry AS registry
-        INNER JOIN conversations AS detail ON detail.id = registry.id
-        WHERE registry.memory_kind = 'conversation'
+        FROM conversations
+        UNION ALL
+        SELECT
+            id AS id,
+            'fact' AS memory_kind,
+            title AS title,
+            short_summary AS short_summary,
+            content AS content,
+            '' AS raw_dialogue,
+            reference_doc_path AS reference_doc_path,
+            created_at AS created_at,
+            updated_at AS updated_at,
+            '' AS source_memory_id,
+            '' AS source_field_name,
+            tags_json AS tags_json,
+            links_json AS links_json,
+            source_paths_json AS source_paths_json,
+            retrieval_fields_json AS retrieval_fields_json,
+            '' AS source_field_value_text,
+            '' AS source_field_value_json
+        FROM facts
         """)
         connection.execute(f"DROP VIEW IF EXISTS {ALL_MEMORY_VIEW}")
         connection.execute(f"""
@@ -350,6 +411,7 @@ class SQLiteMemoryStore(RecordCodec):
             memory_kind,
             title,
             short_summary,
+            content,
             raw_dialogue,
             reference_doc_path,
             created_at,
@@ -357,6 +419,7 @@ class SQLiteMemoryStore(RecordCodec):
             source_memory_id,
             source_field_name,
             tags_json,
+            links_json,
             source_paths_json,
             retrieval_fields_json,
             source_field_value_text,
@@ -364,83 +427,86 @@ class SQLiteMemoryStore(RecordCodec):
         FROM {PUBLIC_MEMORY_VIEW}
         UNION ALL
         SELECT
-            field_records.id AS id,
+            id AS id,
             'field_record' AS memory_kind,
             '' AS title,
             '' AS short_summary,
+            '' AS content,
             '' AS raw_dialogue,
             '' AS reference_doc_path,
-            field_records.created_at AS created_at,
-            field_records.updated_at AS updated_at,
-            field_records.source_memory_id AS source_memory_id,
-            field_records.source_field_name AS source_field_name,
+            created_at AS created_at,
+            updated_at AS updated_at,
+            source_memory_id AS source_memory_id,
+            source_field_name AS source_field_name,
             '[]' AS tags_json,
+            '[]' AS links_json,
             '[]' AS source_paths_json,
-            json_array(field_records.source_field_name) AS retrieval_fields_json,
-            field_records.source_field_value_text AS source_field_value_text,
-            field_records.source_field_value_json AS source_field_value_json
-        FROM field_records
+            json_array(source_field_name) AS retrieval_fields_json,
+            source_field_value_text AS source_field_value_text,
+            source_field_value_json AS source_field_value_json
+        FROM {RETRIEVAL_CHUNKS_COLLECTION}
         """)
 
     def initialize_sqlite_schema(self, connection: sqlite3.Connection) -> None:
         current_schema_version = self.ensure_supported_sqlite_schema_version(
-            connection, allowed_versions={0, self.schema_version}
+            connection, allowed_versions={0, 5, self.schema_version}
         )
+        if current_schema_version == 5:
+            fact_columns = {row[1] for row in connection.execute("PRAGMA table_info(facts)").fetchall()}
+            if "links_json" not in fact_columns:
+                connection.execute("ALTER TABLE facts ADD COLUMN links_json TEXT NOT NULL DEFAULT '[]'")
         self.create_split_sqlite_schema_objects(connection)
         if current_schema_version != self.schema_version:
             connection.execute(f"PRAGMA user_version = {self.schema_version}")
-
-    def upsert_memory_registry(self, entries: list[dict[str, Any]], connection: sqlite3.Connection) -> None:
-        if not entries:
-            return
-        connection.executemany(
-            """
-        INSERT OR REPLACE INTO memory_registry ( id, memory_kind, created_at, updated_at
-        ) VALUES (
-            :id, :memory_kind, :created_at, :updated_at
-        )
-        """,
-            [
-                {
-                    "id": str(entry.get("id") or "").strip(),
-                    "memory_kind": str(entry.get("memory_kind") or "").strip(),
-                    "created_at": str(entry.get("created_at") or "").strip(),
-                    "updated_at": str(entry.get("updated_at") or "").strip(),
-                }
-                for entry in entries
-            ],
-        )
 
     def upsert_public_memory_details(
         self, entries: list[dict[str, Any]], connection: sqlite3.Connection
     ) -> None:
         if not entries:
             return
-        rows = []
+        conversation_rows = []
+        fact_rows = []
         for entry in entries:
             memory_kind = str(entry.get("memory_kind") or "").strip()
-            if memory_kind != "conversation":
+            if memory_kind == "conversation":
+                conversation_rows.append(self.build_sqlite_entry_row(entry))
+            elif memory_kind == "fact":
+                fact_rows.append(self.build_sqlite_entry_row(entry))
+            else:
                 raise RuntimeError(f"Unsupported public memory_kind for detail upsert: {memory_kind}")
-            rows.append(self.build_sqlite_entry_row(entry))
-        connection.executemany(
-            """
-        INSERT OR REPLACE INTO conversations (
-            id, title, short_summary, raw_dialogue, reference_doc_path,
-            tags_json, source_paths_json, retrieval_fields_json
-        ) VALUES (
-            :id, :title, :short_summary, :raw_dialogue, :reference_doc_path,
-            :tags_json, :source_paths_json, :retrieval_fields_json
-        )
-        """,
-            rows,
-        )
+        if conversation_rows:
+            connection.executemany(
+                """
+            INSERT OR REPLACE INTO conversations (
+                id, title, short_summary, raw_dialogue, reference_doc_path,
+                tags_json, source_paths_json, retrieval_fields_json, created_at, updated_at
+            ) VALUES (
+                :id, :title, :short_summary, :raw_dialogue, :reference_doc_path,
+                :tags_json, :source_paths_json, :retrieval_fields_json, :created_at, :updated_at
+            )
+            """,
+                conversation_rows,
+            )
+        if fact_rows:
+            connection.executemany(
+                """
+            INSERT OR REPLACE INTO facts (
+                id, title, short_summary, content, reference_doc_path,
+                tags_json, links_json, source_paths_json, retrieval_fields_json, created_at, updated_at
+            ) VALUES (
+                :id, :title, :short_summary, :content, :reference_doc_path,
+                :tags_json, :links_json, :source_paths_json, :retrieval_fields_json, :created_at, :updated_at
+            )
+            """,
+                fact_rows,
+            )
 
     def upsert_field_record_rows(self, entries: list[dict[str, Any]], connection: sqlite3.Connection) -> None:
         if not entries:
             return
         connection.executemany(
-            """
-        INSERT OR REPLACE INTO field_records (
+            f"""
+        INSERT OR REPLACE INTO {RETRIEVAL_CHUNKS_COLLECTION} (
             id, source_memory_id, source_field_name, source_field_value_text, source_field_value_json, created_at, updated_at
         ) VALUES (
             :id, :source_memory_id, :source_field_name, :source_field_value_text,
@@ -495,49 +561,36 @@ class SQLiteMemoryStore(RecordCodec):
         memory_kind_by_id = {
             record_id: self.resolve_memory_kind_from_record_id(record_id) for record_id in normalized_ids
         }
-        unresolved_ids = [
-            record_id for (record_id, memory_kind) in memory_kind_by_id.items() if memory_kind is None
-        ]
+        ids_by_memory_kind: dict[str, list[str]] = {
+            memory_kind: [] for memory_kind in DETAIL_TABLE_BY_MEMORY_KIND
+        }
+        for record_id, resolved_kind in memory_kind_by_id.items():
+            if resolved_kind is not None and resolved_kind in ids_by_memory_kind:
+                ids_by_memory_kind[resolved_kind].append(record_id)
+            else:
+                for kind_ids in ids_by_memory_kind.values():
+                    kind_ids.append(record_id)
+        detail_record_map: dict[str, dict[str, Any]] = {}
         with closing(self.get_sqlite_connection()) as connection:
-            if unresolved_ids:
-                placeholders = ",".join("?" for _ in unresolved_ids)
-                rows = connection.execute(
-                    f"SELECT id, memory_kind FROM memory_registry WHERE id IN ({placeholders})",
-                    unresolved_ids,
-                ).fetchall()
-                for row in rows:
-                    record_id = str(row["id"] or "").strip()
-                    memory_kind = str(row["memory_kind"] or "").strip()
-                    if memory_kind in DETAIL_TABLE_BY_MEMORY_KIND:
-                        memory_kind_by_id[record_id] = memory_kind
-            ids_by_memory_kind: dict[str, list[str]] = {
-                memory_kind: [] for memory_kind in DETAIL_TABLE_BY_MEMORY_KIND
-            }
-            for record_id in normalized_ids:
-                resolved_kind = memory_kind_by_id.get(record_id)
-                if resolved_kind is not None and resolved_kind in ids_by_memory_kind:
-                    ids_by_memory_kind[resolved_kind].append(record_id)
-            detail_record_map: dict[str, dict[str, Any]] = {}
             for memory_kind, ids_for_kind in ids_by_memory_kind.items():
                 if not ids_for_kind:
                     continue
                 table_name = DETAIL_TABLE_BY_MEMORY_KIND[memory_kind]
                 detail_columns = DETAIL_COLUMNS_BY_MEMORY_KIND[memory_kind]
-                selected_detail_columns = ", ".join(f"detail.{column_name}" for column_name in detail_columns)
+                selected_detail_columns = ", ".join(column_name for column_name in detail_columns)
                 placeholders = ",".join("?" for _ in ids_for_kind)
                 rows = connection.execute(
                     f"""
                 SELECT
-                    registry.id AS id,
-                    registry.memory_kind AS memory_kind,
-                    registry.created_at AS created_at,
-                    registry.updated_at AS updated_at,
+                    id,
+                    '{memory_kind}' AS memory_kind,
+                    created_at,
+                    updated_at,
                     {selected_detail_columns}
-                FROM memory_registry AS registry
-                INNER JOIN {table_name} AS detail ON detail.id = registry.id
-                WHERE registry.memory_kind = ? AND registry.id IN ({placeholders})
+                FROM {table_name}
+                WHERE id IN ({placeholders})
                 """,
-                    [memory_kind, *ids_for_kind],
+                    ids_for_kind,
                 ).fetchall()
                 for row in rows:
                     detail_record = self.build_detail_record_from_sqlite_row(row)
@@ -565,6 +618,7 @@ class SQLiteMemoryStore(RecordCodec):
                 'field_record' AS memory_kind,
                 '' AS title,
                 '' AS short_summary,
+                '' AS content,
                 '' AS raw_dialogue,
                 '' AS reference_doc_path,
                 created_at,
@@ -572,11 +626,12 @@ class SQLiteMemoryStore(RecordCodec):
                 source_memory_id,
                 source_field_name,
                 '[]' AS tags_json,
+                '[]' AS links_json,
                 '[]' AS source_paths_json,
                 json_array(source_field_name) AS retrieval_fields_json,
                 source_field_value_text,
                 source_field_value_json
-            FROM field_records
+            FROM {RETRIEVAL_CHUNKS_COLLECTION}
             WHERE id IN ({placeholders})
             """,
                 normalized_ids,
@@ -603,7 +658,6 @@ class SQLiteMemoryStore(RecordCodec):
             public_entries = [entry for entry in entries if not self.policy.is_field_record_entry(entry)]
             field_entries = [entry for entry in entries if self.policy.is_field_record_entry(entry)]
             if public_entries:
-                self.upsert_memory_registry(public_entries, connection=db)
                 self.upsert_public_memory_details(public_entries, connection=db)
             if field_entries:
                 self.upsert_field_record_rows(field_entries, connection=db)
@@ -625,18 +679,8 @@ class SQLiteMemoryStore(RecordCodec):
             self.ensure_sqlite_store_ready()
         db = connection or self.get_sqlite_connection()
         try:
-            registry_rows = db.execute(
-                f"SELECT id, memory_kind FROM memory_registry WHERE id IN ({placeholders})", normalized_ids
-            ).fetchall()
-            conversation_ids = [
-                str(row["id"] or "").strip()
-                for row in registry_rows
-                if str(row["memory_kind"] or "").strip() == "conversation" and str(row["id"] or "").strip()
-            ]
-            if conversation_ids:
-                detail_placeholders = ",".join("?" for _ in conversation_ids)
-                db.execute(f"DELETE FROM conversations WHERE id IN ({detail_placeholders})", conversation_ids)
-            db.execute(f"DELETE FROM memory_registry WHERE id IN ({placeholders})", normalized_ids)
+            for table_name in DETAIL_TABLE_BY_MEMORY_KIND.values():
+                db.execute(f"DELETE FROM {table_name} WHERE id IN ({placeholders})", normalized_ids)
             if owned_connection:
                 db.commit()
         finally:
@@ -655,7 +699,7 @@ class SQLiteMemoryStore(RecordCodec):
         try:
             db.execute(
                 f"""
-            DELETE FROM field_records
+            DELETE FROM {RETRIEVAL_CHUNKS_COLLECTION}
             WHERE source_memory_id IN ({placeholders})
             """,
                 normalized_source_ids,
@@ -693,7 +737,7 @@ class SQLiteMemoryStore(RecordCodec):
         try:
             db.execute(
                 f"""
-            DELETE FROM field_records
+            DELETE FROM {RETRIEVAL_CHUNKS_COLLECTION}
             WHERE source_memory_id = ?
               AND source_field_name IN ({placeholders})
             """,
@@ -723,7 +767,7 @@ class SQLiteMemoryStore(RecordCodec):
         rows = connection.execute(
             f"""
         SELECT id
-        FROM field_records
+        FROM {RETRIEVAL_CHUNKS_COLLECTION}
         WHERE source_memory_id = ?
           AND source_field_name IN ({placeholders})
         ORDER BY id
@@ -767,6 +811,7 @@ class SQLiteMemoryStore(RecordCodec):
                 'field_record' AS memory_kind,
                 '' AS title,
                 '' AS short_summary,
+                '' AS content,
                 '' AS raw_dialogue,
                 '' AS reference_doc_path,
                 created_at,
@@ -774,11 +819,12 @@ class SQLiteMemoryStore(RecordCodec):
                 source_memory_id,
                 source_field_name,
                 '[]' AS tags_json,
+                '[]' AS links_json,
                 '[]' AS source_paths_json,
                 json_array(source_field_name) AS retrieval_fields_json,
                 source_field_value_text,
                 source_field_value_json
-            FROM field_records
+            FROM {RETRIEVAL_CHUNKS_COLLECTION}
             WHERE source_memory_id IN ({placeholders})
             ORDER BY {SQLITE_ENTRY_ORDER_BY}
             """,
@@ -798,7 +844,9 @@ class SQLiteMemoryStore(RecordCodec):
     def count_public_store_entries(self) -> int:
         self.ensure_sqlite_store_ready()
         with closing(self.get_sqlite_connection()) as connection:
-            row = connection.execute("SELECT COUNT(1) AS count_value FROM memory_registry").fetchone()
+            row = connection.execute(
+                "SELECT (SELECT COUNT(1) FROM conversations) + (SELECT COUNT(1) FROM facts) AS count_value"
+            ).fetchone()
         return int(row["count_value"] or 0) if row is not None else 0
 
     def fetch_public_timeline_summary_entries(self, limit: int = 3) -> list[dict[str, Any]]:

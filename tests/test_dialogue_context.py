@@ -125,7 +125,7 @@ class DialogueContextTests(unittest.TestCase):
         for loaded in (defaults, changed):
             self.assertEqual("|".join(loaded["retrieval_field_candidates"]), utils.RETRIEVAL_FIELD_SIGNATURE)
             self.assertEqual(
-                f"chat_dialogue_v1|roles=user,assistant|chunk_max={loaded['conversation_chunk_max_tokens']}|chunk_overlap={loaded['conversation_chunk_overlap_tokens']}",
+                f"chunks_only_v2|conv=title,short_summary,raw_dialogue|fact=title,short_summary,content|roles=user,assistant|chunk_max={loaded['conversation_chunk_max_tokens']}|chunk_overlap={loaded['conversation_chunk_overlap_tokens']}",
                 utils.FIELD_RECORD_DERIVATION_SIGNATURE,
             )
 
@@ -299,14 +299,14 @@ class DialogueDetailIntegrationTests(unittest.TestCase):
         times = {"created_at": "2026-01-01T00:00:00", "updated_at": "2026-01-01T00:00:00"}
         self.entries = [
             {
-                "id": "eventMemId-a",
+                "id": "convMemId-a",
                 **times,
                 **utils.build_payload(
                     memory_kind="conversation", title="a", short_summary="a", raw_dialogue=self.raw
                 ),
             },
             {
-                "id": "eventMemId-b",
+                "id": "convMemId-b",
                 **times,
                 **utils.build_payload(
                     memory_kind="conversation", title="b", short_summary="b", raw_dialogue=dialogue(80)
@@ -330,8 +330,8 @@ class DialogueDetailIntegrationTests(unittest.TestCase):
             connection.commit()
 
     def test_detail_grouping_full_override_and_ssot_unchanged(self) -> None:
-        ids = ["eventMemId-b", "convMemId-c", "eventMemId-a", "missing-id"]
-        result = server.get_details_by_ids(ids, {"eventMemId-a": ["msg-20"], "eventMemId-b": ["msg-60"]})
+        ids = ["convMemId-b", "convMemId-c", "convMemId-a", "missing-id"]
+        result = server.get_details_by_ids(ids, {"convMemId-a": ["msg-20"], "convMemId-b": ["msg-60"]})
         self.assertEqual(result["missing_ids"], ["missing-id"])
         self.assertEqual([entry["id"] for entry in result["records"]], ids[:-1])
         self.assertEqual(
@@ -343,37 +343,37 @@ class DialogueDetailIntegrationTests(unittest.TestCase):
         full = server.get_details_by_ids(ids, {"unrequested": ["gone"]}, full_dialogue=True)
         self.assertEqual(full["records"][1]["raw_dialogue"], dialogue(2))
         self.assertEqual(full["records"][2]["raw_dialogue"], self.raw)
-        preview = server.get_details_by_ids(["eventMemId-a"])["records"][0]["raw_dialogue"]
+        preview = server.get_details_by_ids(["convMemId-a"])["records"][0]["raw_dialogue"]
         self.assertEqual(returned_ids(preview), [f"msg-{i}" for i in range(59, 80)])
-        self.assertEqual(utils.fetch_detail_records_by_ids(["eventMemId-a"])[0]["raw_dialogue"], self.raw)
+        self.assertEqual(utils.fetch_detail_records_by_ids(["convMemId-a"])[0]["raw_dialogue"], self.raw)
 
     def test_update_rejects_view_before_any_write(self) -> None:
-        preview = server.get_details_by_ids(["eventMemId-a"])["records"][0]["raw_dialogue"]
+        preview = server.get_details_by_ids(["convMemId-a"])["records"][0]["raw_dialogue"]
         with patch.object(server, "update_store_and_rebuild") as write:
             with self.assertRaisesRegex(ValueError, "read-only context view"):
-                server.update_record("eventMemId-a", {"raw_dialogue": preview})
+                server.update_record("convMemId-a", {"raw_dialogue": preview})
             write.assert_not_called()
-        self.assertEqual(utils.fetch_detail_records_by_ids(["eventMemId-a"])[0]["raw_dialogue"], self.raw)
+        self.assertEqual(utils.fetch_detail_records_by_ids(["convMemId-a"])[0]["raw_dialogue"], self.raw)
 
     def test_invalid_anchor_maps_are_rejected(self) -> None:
-        for anchors in ([], "", {"unknown": []}, {"eventMemId-a": "msg-1"}, {"eventMemId-a": [""]}):
+        for anchors in ([], "", {"unknown": []}, {"convMemId-a": "msg-1"}, {"convMemId-a": [""]}):
             with self.subTest(anchors=anchors), self.assertRaisesRegex(ValueError, "matched_message_ids"):
-                server.get_detail_records_by_ids(["eventMemId-a"], anchors)
+                server.get_detail_records_by_ids(["convMemId-a"], anchors)
 
     def test_details_full_read_and_write_rejection(self) -> None:
-        context = server.get_details_by_ids(["eventMemId-a"], {"eventMemId-a": ["msg-20"]})
+        context = server.get_details_by_ids(["convMemId-a"], {"convMemId-a": ["msg-20"]})
         view = context["records"][0]["raw_dialogue"]
         self.assertEqual(returned_ids(view), [f"msg-{i}" for i in range(10, 31)])
         windows = server.get_details_by_ids(
-            ["eventMemId-a"], {"eventMemId-a": ["msg-10", "msg-40", "msg-69"]}
+            ["convMemId-a"], {"convMemId-a": ["msg-10", "msg-40", "msg-69"]}
         )
         self.assertEqual(windows["records"][0]["raw_dialogue"]["context"]["returned_messages"], 63)
-        many = server.get_details_by_ids(["eventMemId-a"], {"eventMemId-a": [f"msg-{i}" for i in range(70)]})
+        many = server.get_details_by_ids(["convMemId-a"], {"convMemId-a": [f"msg-{i}" for i in range(70)]})
         self.assertEqual(len(many["records"][0]["raw_dialogue"]["context"]["anchor_message_ids"]), 70)
         self.assertEqual(many["records"][0]["raw_dialogue"]["context"]["returned_messages"], 80)
         with self.assertRaisesRegex(ValueError, "read-only context view"):
-            server.update("eventMemId-a", {"raw_dialogue": view})
-        full = server.get_details_by_ids(["eventMemId-a"], full_dialogue=True)
+            server.update("convMemId-a", {"raw_dialogue": view})
+        full = server.get_details_by_ids(["convMemId-a"], full_dialogue=True)
         self.assertEqual(full["records"][0]["raw_dialogue"], self.raw)
 
     def test_mcp_schema_has_optional_anchor_map_and_full_switch(self) -> None:
@@ -389,7 +389,13 @@ class DialogueDetailIntegrationTests(unittest.TestCase):
         search_schema = search_tool["inputSchema"]
         self.assertEqual(search_schema["required"], ["query"])
         self.assertIsNone(search_schema["properties"]["message_top_k"]["default"])
+        self.assertIn("kind", search_schema["properties"])
+        self.assertIsNone(search_schema["properties"]["kind"]["default"])
+        self.assertIn("kind", search_tool["description"])
+        self.assertIn("linked_facts", search_tool["description"])
         self.assertIn("message_top_k", search_tool["description"])
+        fact_tool = next(tool for tool in tools if tool["name"] == "save_fact")
+        self.assertIn("links", fact_tool["inputSchema"]["properties"])
         self.assertNotIn("最多40条", detail_tool["description"])
         self.assertIn("默认最多21条", detail_tool["description"])
         self.assertIn("不使用上一次 search", detail_tool["description"])
@@ -402,22 +408,29 @@ class DialogueDetailIntegrationTests(unittest.TestCase):
         with patch.object(utils, "MESSAGE_TOP_K", 5):
             for state in ("idle", "running", "failed"):
                 for override, expected in ((None, 5), (2, 2)):
-                    with self.subTest(state=state, override=override):
-                        with (
-                            patch.object(server, "load_rebuild_state", return_value={"state": state}),
-                            patch.object(server, "search_records", return_value=[]) as search_records,
-                        ):
-                            result = server.search("query", top_k=2, message_top_k=override)
-                        self.assertEqual(result["message_top_k"], expected)
-                        self.assertEqual(result["top_k"], 2)
-                        if state == "idle":
-                            search_records.assert_called_once_with(
-                                query="query", top_k=2, message_top_k=expected
-                            )
-                        else:
-                            search_records.assert_not_called()
-                            self.assertFalse(result["search_available"])
-                            self.assertEqual(result["rebuild_state"], state)
+                    for kind in (None, "fact", "conversation"):
+                        with self.subTest(state=state, override=override, kind=kind):
+                            with (
+                                patch.object(server, "load_rebuild_state", return_value={"state": state}),
+                                patch.object(server, "search_records", return_value=[]) as search_records,
+                            ):
+                                result = server.search(
+                                    "query", top_k=2, message_top_k=override, kind=kind
+                                )
+                            self.assertEqual(result["message_top_k"], expected)
+                            self.assertEqual(result["top_k"], 2)
+                            self.assertEqual(result["kind"], kind)
+                            self.assertEqual(result["linked_facts"], [])
+                            if state == "idle":
+                                search_records.assert_called_once_with(
+                                    query="query", top_k=2, message_top_k=expected, kind=kind
+                                )
+                            else:
+                                search_records.assert_not_called()
+                                self.assertFalse(result["search_available"])
+                                self.assertEqual(result["rebuild_state"], state)
+            with self.assertRaisesRegex(ValueError, "conversation' or 'fact"):
+                server.search("query", kind="invalid")  # type: ignore[arg-type]
 
     def test_search_scores_limits_and_strict_validation(self) -> None:
         root = utils.SQLITE_PATH.parent
@@ -442,6 +455,15 @@ class DialogueDetailIntegrationTests(unittest.TestCase):
                         parent["updated_at"],
                     )
                 )
+        entries.append(
+            utils.build_one_hot_field_record_entry(
+                self.entries[2]["id"],
+                "title",
+                self.entries[2]["title"],
+                self.entries[2]["created_at"],
+                self.entries[2]["updated_at"],
+            )
+        )
         with closing(utils.get_sqlite_connection()) as connection:
             utils.upsert_store_entries(entries, connection=connection)
             connection.commit()
@@ -451,6 +473,7 @@ class DialogueDetailIntegrationTests(unittest.TestCase):
                 return np.full((len(texts), 8), 1 / np.sqrt(8), dtype="float32")
 
         unit_embedder = UnitEmbedder()
+        indexed_entries = [entry for entry in entries if utils.is_field_record_entry(entry)]
         with ExitStack() as stack:
             for name, path in {
                 "META_PATH": root / "data" / "meta.json",
@@ -462,9 +485,9 @@ class DialogueDetailIntegrationTests(unittest.TestCase):
                     stack.enter_context(patch.object(server, name, path))
             stack.enter_context(patch.object(server, "resolve_embed_model_path", return_value=str(model)))
             stack.enter_context(patch.object(server, "get_embedder", return_value=unit_embedder))
-            vectors = np.full((len(entries), 8), 1 / np.sqrt(8), dtype="float32")
+            vectors = np.full((len(indexed_entries), 8), 1 / np.sqrt(8), dtype="float32")
             utils.rebuild_index_from_embeddings(
-                [entry["id"] for entry in entries],
+                [entry["id"] for entry in indexed_entries],
                 vectors,
                 str(model),
                 utils.build_embedding_model_fingerprint(str(model)),
@@ -479,14 +502,17 @@ class DialogueDetailIntegrationTests(unittest.TestCase):
                 self.assertEqual(result["message_top_k"], expected)
                 chats = [entry for entry in result["results"] if entry["memory_kind"] == "conversation"]
                 self.assertEqual(len(chats), 3)
-                for entry in chats[:2]:
+                by_id = {entry["id"]: entry for entry in chats}
+                self.assertEqual(set(by_id), {"convMemId-a", "convMemId-b", "convMemId-c"})
+                for record_id in ("convMemId-a", "convMemId-b"):
+                    entry = by_id[record_id]
                     self.assertEqual(entry["matched_message_ids"], [f"msg-{i * 11}" for i in range(expected)])
                     self.assertEqual(
                         entry["matched_message_ids"],
                         [item["message_id"] for item in entry["matched_messages"]],
                     )
                     self.assertTrue(all(type(item["score"]) is float for item in entry["matched_messages"]))
-                self.assertEqual(chats[2]["matched_message_ids"], [])
+                self.assertEqual(by_id["convMemId-c"]["matched_message_ids"], [])
             search_request = request_model(server.search)
             for invalid in (True, False, "3", 3.0, 0, -1):
                 with (
@@ -496,7 +522,7 @@ class DialogueDetailIntegrationTests(unittest.TestCase):
                     search_request.model_validate({"query": "query", "message_top_k": invalid})
 
     def test_search_passes_ranked_message_anchors_without_changing_parent_rank(self) -> None:
-        parents = [*self.entries[:2], {**self.entries[0], "id": "eventMemId-no-messages"}]
+        parents = [*self.entries[:2], {**self.entries[0], "id": "convMemId-no-messages"}]
         direct = [*parents]
         scores = [0.99, 0.95, 0.9]
         for parent, message_id, index, score, chunk in (

@@ -14,6 +14,12 @@ from pathlib import Path
 from typing import Any
 
 from app_runtime import ensure_mongodb, file_lock, load_config, resolve
+from memory_store import (
+    CHAT_MESSAGES_COLLECTION,
+    RETRIEVAL_CHUNKS_COLLECTION,
+    SQLITE_SCHEMA_VERSION,
+    SYSTEM_STATE_COLLECTION,
+)
 
 IMPLEMENTATION = Path(__file__).resolve().parent
 REPO_ROOT = IMPLEMENTATION.parent
@@ -25,7 +31,7 @@ VERSION = (
 if str(IMPLEMENTATION) not in sys.path:
     sys.path.insert(0, str(IMPLEMENTATION))
 
-TABLES = ["memory_registry", "conversations", "field_records"]
+TABLES = ["conversations", "facts", RETRIEVAL_CHUNKS_COLLECTION]
 VECTOR_FILES = ["memory_embeddings.npy", "memory.faiss", "meta_NpyRow-to-id.json"]
 
 
@@ -128,7 +134,7 @@ def migrate(
             != hashlib.sha256(config["storage"]["mongodb"]["uri"].encode()).hexdigest()
         ):
             raise ValueError("Resume connection differs from saved migration")
-        owner = store.db["_schema"].find_one({"_id": "migration"})
+        owner = store.db[SYSTEM_STATE_COLLECTION].find_one({"_id": "migration"})
         if owner and Path(owner["run_dir"]).resolve() != run_dir:
             raise ValueError("Another migration owns this target database")
         saved = json.loads((run_dir / "source/snapshot.json").read_text(encoding="utf8"))
@@ -147,7 +153,7 @@ def migrate(
         )
         run_dir = run_dir.resolve()
         run_dir.mkdir(parents=True, exist_ok=False)
-        if any(store.db[name].count_documents({}) for name in TABLES + ["chat_messages"]):
+        if any(store.db[name].count_documents({}) for name in TABLES + [CHAT_MESSAGES_COLLECTION]):
             raise ValueError(
                 "A new migration requires an empty target database; use --resume for an interrupted run"
             )
@@ -162,13 +168,13 @@ def migrate(
         }
         write_json(run_dir / "state.json", state)
     source_db = run_dir / "source/memory.db"
-    store.db["_schema"].replace_one(
+    store.db[SYSTEM_STATE_COLLECTION].replace_one(
         {"_id": "migration"}, {"_id": "migration", "status": "running", "run_dir": str(run_dir)}, upsert=True
     )
     try:
         with sqlite3.connect(source_db.as_uri() + "?mode=ro", uri=True) as db:
-            if db.execute("PRAGMA user_version").fetchone()[0] != 4:
-                raise ValueError("Source SQLite schema must be v4")
+            if db.execute("PRAGMA user_version").fetchone()[0] != SQLITE_SCHEMA_VERSION:
+                raise ValueError(f"Source SQLite schema must be v{SQLITE_SCHEMA_VERSION}")
             batch: list[dict[str, Any]] = []
 
             def flush() -> None:
@@ -245,13 +251,14 @@ def migrate(
             if orphan_messages:
                 raise RuntimeError("Orphan chat message detected")
             source_index_ids = [
-                e["id"]
-                for e in sorted(
-                    source_entries(db, store),
-                    key=lambda e: (e["updated_at"], e["created_at"], e["id"]),
-                    reverse=True,
+                entry_id
+                for entry_id, _, _ in utils.build_indexable_entry_payloads(
+                    sorted(
+                        source_entries(db, store),
+                        key=lambda e: (e["updated_at"], e["created_at"], e["id"]),
+                        reverse=True,
+                    )
                 )
-                if utils.build_retrieval_text(e)
             ]
             if source_index_ids != store.fetch_ordered_store_entry_ids():
                 raise RuntimeError("Indexable ID order mismatch")
@@ -292,7 +299,7 @@ def migrate(
             "note": "Historical records sharing a source session remain distinct; no automatic merge.",
         }
         write_json(run_dir / "verification.json", report)
-        store.db["_schema"].update_one(
+        store.db[SYSTEM_STATE_COLLECTION].update_one(
             {"_id": "migration"}, {"$set": {"status": "complete", "verified_entries": verified}}
         )
         state["status"] = "complete"
@@ -322,7 +329,7 @@ def export_sqlite(config_path: str | Path, destination: str | Path) -> None:
     with utils.cross_process_write_lock(timeout_seconds=180):
         from write_ahead_log import WriteAheadLog
 
-        checkpoint = source.db["_schema"].find_one({"_id": "index_integrity"})
+        checkpoint = source.db[SYSTEM_STATE_COLLECTION].find_one({"_id": "index_integrity"})
         if WriteAheadLog(utils.WAL_DIR).pending() or (checkpoint and checkpoint.get("status") != "ready"):
             raise RuntimeError("Finish WAL recovery or repair the index before exporting its files")
         if checkpoint and checkpoint.get("wal_format") == 1:

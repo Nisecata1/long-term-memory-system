@@ -162,7 +162,7 @@ def validate_updates(changes: dict[str, Any]) -> None:
         if key == "results.search_fields" and not {"id", "memory_kind"}.issubset(value):
             invalid("搜索结果必须包含 id 和 memory_kind。", key)
         if key == "memory.kind_values":
-            supported = {"conversation", "field_record"}
+            supported = {"conversation", "fact", "field_record"}
             if (
                 not set(value) <= supported
                 or "field_record" not in value

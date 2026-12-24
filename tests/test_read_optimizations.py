@@ -58,7 +58,7 @@ class ReadOptimizationTests(unittest.TestCase):
             ],
         }
         entry = {
-            "id": "eventMemId-read-fixture",
+            "id": "convMemId-read-fixture",
             "created_at": "2026-01-01T00:00:00",
             "updated_at": "2026-01-02T00:00:00",
             **utils.build_payload(
@@ -124,18 +124,18 @@ class ReadOptimizationTests(unittest.TestCase):
             "reference_doc_path": "",
             "retrieval_fields": [],
         }
-        tags_field = utils.build_one_hot_field_record_entry(
+        title_field = utils.build_one_hot_field_record_entry(
             source_memory_id=known["id"],
-            source_field_name="tags",
-            field_value=known["tags"],
+            source_field_name="title",
+            field_value=known["title"],
             created_at=times["created_at"],
             updated_at="2026-03-05T10:00:00",
         )
         with closing(utils.get_sqlite_connection()) as connection:
-            utils.upsert_store_entries([known, empty, tags_field], connection=connection)
+            utils.upsert_store_entries([known, empty, title_field], connection=connection)
             connection.commit()
 
-        ids = [known["id"], chat["id"], dialogue_field["id"], tags_field["id"], empty["id"]]
+        ids = [known["id"], chat["id"], dialogue_field["id"], title_field["id"], empty["id"]]
         requested = [*ids, known["id"], "missing-differential-record"]
         complete = utils.fetch_store_entries_by_ids(requested)
         lightweight = utils.fetch_search_entries_by_ids(requested)
@@ -150,7 +150,7 @@ class ReadOptimizationTests(unittest.TestCase):
                 )
         by_id = {record["id"]: record for record in lightweight}
         self.assertEqual(by_id[known["id"]]["source_paths"], paths)
-        self.assertEqual(by_id[tags_field["id"]]["tags"], known["tags"])
+        self.assertEqual(by_id[title_field["id"]]["title"], known["title"])
 
         with patch.object(utils, "now_iso", return_value="2026-10-29T12:34:56"):
             expected_timeline = utils.build_timeline_markdown(complete)
@@ -165,6 +165,9 @@ class ReadOptimizationTests(unittest.TestCase):
             entry_id for entry_id, _, _ in utils.build_indexable_entry_payloads(utils.sort_entries(complete))
         ]
         self.assertNotIn(empty["id"], expected_index_ids)
+        self.assertNotIn(known["id"], expected_index_ids)
+        self.assertNotIn(chat["id"], expected_index_ids)
+        self.assertTrue(all(eid.startswith("fmem-") for eid in expected_index_ids))
         self.assertEqual(utils.fetch_ordered_store_entry_ids(), expected_index_ids)
 
     def test_light_reads_do_not_decode_or_fetch_full_dialogue(self) -> None:

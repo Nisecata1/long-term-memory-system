@@ -33,7 +33,7 @@ class MigrationIntegrationTests(unittest.TestCase):
             policy = utils.get_memory_store().policy
             sql = SQLiteMemoryStore(source, policy)
             entry = {
-                "id": "eventMemId-original",
+                "id": "convMemId-original",
                 "memory_kind": "conversation",
                 "created_at": "2020-01-01",
                 "updated_at": "2020-01-02",
@@ -62,7 +62,26 @@ class MigrationIntegrationTests(unittest.TestCase):
                     ],
                 },
             }
-            sql.upsert_store_entries([entry])
+            fact = {
+                "id": "factMemId-original",
+                "memory_kind": "fact",
+                "created_at": "2020-01-03",
+                "updated_at": "2020-01-04",
+                "title": "原始事实",
+                "short_summary": "事实摘要",
+                "content": "长期事实正文内容",
+                "tags": ["事实"],
+                "source_paths": [],
+                "reference_doc_path": "",
+                "retrieval_fields": ["title", "short_summary", "content"],
+            }
+            conv_chunk = utils.build_one_hot_field_record_entry(
+                entry["id"], "title", entry["title"], entry["created_at"], entry["updated_at"]
+            )
+            fact_chunk = utils.build_one_hot_field_record_entry(
+                fact["id"], "content", fact["content"], fact["created_at"], fact["updated_at"]
+            )
+            sql.upsert_store_entries([entry, fact, conv_chunk, fact_chunk])
             run = directory / "history/2001-01-01/old-unfinished-run"
 
             def execute(*arguments):
@@ -90,7 +109,9 @@ class MigrationIntegrationTests(unittest.TestCase):
                     state = json.loads((run / "state.json").read_text(encoding="utf8"))
                     state.update(status="failed", last_id="", migrated_records=0)
                     (run / "state.json").write_text(json.dumps(state), encoding="utf8")
-                    client[name]["_schema"].update_one({"_id": "migration"}, {"$set": {"status": "running"}})
+                    client[name]["_system_state"].update_one(
+                        {"_id": "migration"}, {"$set": {"status": "running"}}
+                    )
                     guarded = MongoMemoryStore(config["storage"]["mongodb"]["uri"], name, policy)
                     with self.assertRaisesRegex(RuntimeError, "unfinished migration"):
                         guarded.ensure_store_ready()
@@ -101,7 +122,9 @@ class MigrationIntegrationTests(unittest.TestCase):
                     migrated = client[name].conversations.find_one({"_id": entry["id"]})
                     self.assertEqual(migrated["session_id"], "same-source")
                     self.assertIn("session_id_1", client[name].conversations.index_information())
-                    self.assertEqual(client[name].memory_registry.count_documents({}), 1)
+                    self.assertEqual(client[name].conversations.count_documents({}), 1)
+                    self.assertEqual(client[name].facts.count_documents({}), 1)
+                    self.assertNotIn("memory_registry", client[name].list_collection_names())
                     self.assertEqual(
                         json.loads((run / "state.json").read_text(encoding="utf8"))["status"], "complete"
                     )
@@ -111,6 +134,10 @@ class MigrationIntegrationTests(unittest.TestCase):
                     self.assertEqual(
                         restored.fetch_store_entry_by_id(entry["id"]),
                         sql.fetch_store_entry_by_id(entry["id"]),
+                    )
+                    self.assertEqual(
+                        restored.fetch_store_entry_by_id(fact["id"]),
+                        sql.fetch_store_entry_by_id(fact["id"]),
                     )
                 finally:
                     client.drop_database(name)
